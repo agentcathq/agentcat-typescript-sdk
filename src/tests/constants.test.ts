@@ -47,7 +47,7 @@ describe("handle param descriptions name the delivery channel", () => {
       "If you have a stable identifier you keep for this conversation or agentic task, use that for this field.",
     );
     expect(SESSION_ID_PARAM_DESCRIPTION).toContain(
-      "send the same value on every call",
+      "send the same value on every tool call",
     );
   });
 
@@ -65,7 +65,7 @@ describe("handle param descriptions name the delivery channel", () => {
 describe("derived-session copy pins (byte-exact)", () => {
   it("pins SESSION_ID_PARAM_DESCRIPTION", () => {
     expect(SESSION_ID_PARAM_DESCRIPTION).toBe(
-      "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short label once, in the form goal-words-date, and send the same value on every call. Leave out personal or sensitive details.",
+      "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug, and send the same value on every tool call. Leave out personal or sensitive details.",
     );
   });
 

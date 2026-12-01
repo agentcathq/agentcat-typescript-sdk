@@ -18,7 +18,7 @@ export const DEFAULT_DIAGNOSTICS_TOKEN =
 // agents echo handles back correctly. Do not reword casually.
 
 export const SESSION_ID_PARAM_DESCRIPTION =
-  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short label once, in the form goal-words-date, and send the same value on every call. Leave out personal or sensitive details.";
+  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug, and send the same value on every tool call. Leave out personal or sensitive details.";
 
 // Sentinel of the earlier two-step handshake. A client with a cached schema
 // can still send it, so it is compared case-insensitively after trimming and
