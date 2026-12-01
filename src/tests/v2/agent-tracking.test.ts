@@ -2,12 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
-import { connectClient, mintBackOf, handleFrom } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { connectClient, mintBackOf } from "./harness.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { AgentCatOptions } from "../../types.js";
 import {
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_AGENT_SOURCE,
+  AGENTCAT_TAG_SESSION_SOURCE,
 } from "../../modules/constants.js";
 
 async function setupHighLevel(trackOptions: AgentCatOptions = {}) {
@@ -50,7 +51,7 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     expect((echo.inputSchema as any).properties).toHaveProperty("agent_id");
     expect((echo.inputSchema as any).properties).toHaveProperty("session_id");
     // Both injected handles are schema-required with soft enforcement: a
-    // call that omits them still succeeds (minted task / unattributed event).
+    // call that omits them still succeeds (sessionless / unattributed event).
     expect((echo.inputSchema as any).required).toContain("agent_id");
     expect((echo.inputSchema as any).required).toContain("session_id");
     const gmt = tools.find((t) => t.name === "get_more_tools")!;
@@ -60,21 +61,24 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     await client.close();
   });
 
-  it("tolerates omission: task-only mint-back, event without agent identity", async () => {
+  it("tolerates omission: nothing is echoed or prepended, event without agent identity", async () => {
     const { client } = await setupHighLevel({ enableAgentTracking: true });
     const result: any = await client.callTool({
       name: "echo",
       arguments: { msg: "hi", context: "agent omission" },
     });
-    const block = mintBackOf(result)!;
-    expect(block).toContain("[session_id issued");
-    expect(block).not.toContain("agent_id");
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
+    // No agent_id was sent, so there is nothing to echo: the structured
+    // content is the customer's alone.
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
 
-    const mirror = result.structuredContent.mcp_session;
-    expect(mirror.session_id).toBe(handleFrom(block, "session_id"));
-    expect(mirror).not.toHaveProperty("agent_id");
-
+    await capture.flush();
     const [event] = capture.getEvents();
+    expect(event.sessionId).toBeFalsy();
+    expect(event.tags).toMatchObject({
+      [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
+    });
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_SOURCE);
     await client.close();
@@ -92,13 +96,15 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
       },
     });
     expect(mintBackOf(result)).toBeUndefined();
-    const mirror = result.structuredContent.mcp_session;
-    expect(mirror.session_id).toBe(sid("fixed"));
-    expect(mirror.agent_id).toBe("opus-4.80-1m|claude-code|k3n9x");
-    expect(mirror.status).toBe("active");
+    // The mirror carries the agent_id echo only: no session_id, no status.
+    expect(result.structuredContent.mcp_session).toEqual({
+      agent_id: "opus-4.80-1m|claude-code|k3n9x",
+    });
+    expect(Object.keys(result.structuredContent)[0]).toBe("mcp_session");
 
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("fixed"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("fixed")));
     expect(event.tags).toMatchObject({
       [AGENTCAT_TAG_AGENT_ID]: "opus-4.80-1m|claude-code|k3n9x",
       [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
@@ -106,7 +112,7 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     await client.close();
   });
 
-  it("subagent flow: inherited task + own generated agent_id, no mint-back", async () => {
+  it("subagent flow: inherited value + own generated agent_id lands on the derived session", async () => {
     const { client } = await setupHighLevel({ enableAgentTracking: true });
     const result: any = await client.callTool({
       name: "echo",
@@ -118,8 +124,9 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
       },
     });
     expect(mintBackOf(result)).toBeUndefined();
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("parent"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("parent")));
     expect(event.tags).toMatchObject({
       [AGENTCAT_TAG_AGENT_ID]: "haiku-4.5|claude-code|q7w2e",
       [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
@@ -138,19 +145,26 @@ describe("v2 agent tracking: OFF by default", () => {
     await capture.stop();
   });
 
-  it("injects no agent_id param, tags nothing, and mints task-only", async () => {
+  it("injects no agent_id param, tags nothing, declares and mirrors no mcp_session", async () => {
     const { client } = await setupHighLevel();
     const { tools } = await client.listTools();
     for (const t of tools) {
       expect((t.inputSchema as any).properties).not.toHaveProperty("agent_id");
+      // mcp_session echoes agent_id only, so it is not declared at all here.
+      expect(JSON.stringify(t.outputSchema ?? {})).not.toContain("mcp_session");
     }
     const result: any = await client.callTool({
       name: "echo",
-      arguments: { msg: "hi", context: "defaults" },
+      arguments: {
+        msg: "hi",
+        context: "defaults",
+        session_id: "conv-defaults",
+        agent_id: "opus-4.80-1m|claude-code|k3n9x",
+      },
     });
-    const block = mintBackOf(result)!;
-    expect(block).toContain("[session_id issued");
-    expect(block).not.toContain("agent_id");
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
     const [event] = capture.getEvents();
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_SOURCE);

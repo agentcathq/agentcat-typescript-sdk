@@ -8,7 +8,7 @@ import {
   CallToolResultSchema,
   ListToolsResultSchema,
 } from "@modelcontextprotocol/sdk/types";
-import { EventCapture, sid } from "./test-utils";
+import { EventCapture, sid, conversationSid } from "./test-utils";
 import { PublishEventRequestEventTypeEnum } from "agentcat-api";
 import { getServerTrackingData } from "../modules/internal";
 import { HighLevelMCPServerLike, UserIdentity } from "../types";
@@ -73,7 +73,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
       expect(identifyCalled).toBe(true);
 
       // Wait for events to be processed
@@ -261,7 +261,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain(
+      expect(result.content[0].text).toContain(
         "Processed message: Testing post-track identification",
       );
       expect(identifyCalled).toBe(true);
@@ -318,8 +318,8 @@ describe("Identify Feature", () => {
         }),
       });
 
-      // The agent echoes one session_id across the whole workflow — that, not any
-      // server-side cache, is what keeps these calls on the same task now.
+      // The agent sends one session_id value across the whole workflow — that,
+      // hashed with the identified actor, keeps these calls on one session.
       const sessionId = sid("identify_persistence");
 
       // Make multiple tool calls
@@ -376,10 +376,16 @@ describe("Identify Feature", () => {
         (e) => e.eventType === PublishEventRequestEventTypeEnum.mcpToolsCall,
       );
 
-      // Verify all events landed on the supplied task
+      // Verify all events landed on one session: the hash of the supplied
+      // value and the identified actor
       expect(toolCallEvents.length).toBe(3);
+      for (const event of toolCallEvents) {
+        expect(event.sessionId).toBe(
+          conversationSid(event, sessionId, testUserId, "test-project"),
+        );
+      }
       const sessionIds = toolCallEvents.map((e) => e.sessionId);
-      expect(new Set(sessionIds)).toEqual(new Set([sessionId]));
+      expect(new Set(sessionIds).size).toBe(1);
 
       // Verify the identity is re-resolved and stamped on every one of them
       for (const event of toolCallEvents) {
@@ -417,7 +423,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -481,7 +487,8 @@ describe("Identify Feature", () => {
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
 
-      // Verify tool events were published with session IDs
+      // No session_id value was sent, so the events publish without a
+      // session ID (the backend assigns one) and are tagged omitted
       const events = eventCapture.getEvents();
       const toolCallEvents = events.filter(
         (e) => e.eventType === PublishEventRequestEventTypeEnum.mcpToolsCall,
@@ -489,8 +496,9 @@ describe("Identify Feature", () => {
 
       expect(toolCallEvents.length).toBe(2);
       toolCallEvents.forEach((event) => {
-        expect(event.sessionId).toBeDefined();
-        expect(event.sessionId).not.toBe("");
+        expect(event.sessionId).toBe("");
+        expect(event.tags?.agentcat_session_id_source).toBe("omitted");
+        expect(event.identifyActorGivenId).toBeUndefined();
       });
 
       // Verify no identify events were published
@@ -656,7 +664,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
       // The identify hook is deferred: the call returns while the 100ms
       // lookup is still in flight — hooks never hold up the tool call.
       expect(asyncOperationCompleted).toBe(false);
@@ -713,7 +721,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -767,7 +775,7 @@ describe("Identify Feature", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));

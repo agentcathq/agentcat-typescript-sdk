@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import {
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_SESSION_SOURCE,
@@ -74,6 +74,7 @@ describe("v2 concurrent tool calls do not clobber each other's attribution", () 
       ),
     );
 
+    await capture.flush();
     const events = capture
       .getEvents()
       .filter((e) => e.eventType === "mcp:tools/call");
@@ -83,7 +84,9 @@ describe("v2 concurrent tool calls do not clobber each other's attribution", () 
         (e) => (e.parameters as any).request.params.arguments.text === c.text,
       )!;
       expect(event).toBeDefined();
-      expect(event.sessionId).toBe(c.session_id);
+      expect(event.sessionId).toBe(
+        conversationSid(event, c.session_id, `actor-${c.text}`),
+      );
       expect(event.tags).toMatchObject({
         [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
         [AGENTCAT_TAG_AGENT_ID]: c.agent_id,

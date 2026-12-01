@@ -8,6 +8,23 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 
 ## [Unreleased]
 
+### Changed
+
+- **Beta (`2.3.0-beta.1`, `beta` dist-tag): the `session_id` handshake has one step.** The agent
+  no longer sends `start` and waits for an issued `ses_` ID. It sends one value that stays the
+  same for the whole conversation: an identifier that its harness already has, or the Unix
+  timestamp of the start of the conversation. The SDK hashes that value with the project ID, the
+  given ID of the identified user (when the `identify` hook resolves one) and the UTC date of the
+  call into the `ses_` session ID. A conversation that crosses UTC midnight becomes two sessions.
+  Anonymous callers that send the same value on the same day share a session.
+- A call with no `session_id`, an empty one, or `start` publishes its event with no session ID,
+  and AgentCat assigns the session. The tag `agentcat_session_id_source` is `omitted` for these
+  calls and `supplied` for all others. The value `invalid` no longer occurs.
+- The SDK no longer adds the `[session_id issued …]` text block to tool results. `mcp_session`
+  in `structuredContent` and in the listed `outputSchema` has only `agent_id`, and exists only
+  with `enableAgentTracking: true`. The injected `session_id` property has no `pattern`.
+- `resolveSessionId` and `agent_id` do not change.
+
 ## [2.2.1] - 2026-11-26
 
 ### Security

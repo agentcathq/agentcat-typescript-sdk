@@ -99,7 +99,7 @@ describe("Event Tags & Properties", () => {
         trace_id: "abc-123",
       });
       // SDK handle tags ride alongside the customer's, never replacing them.
-      expect(toolCallEvent!.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("minted");
+      expect(toolCallEvent!.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("omitted");
       expect(toolCallEvent!.tags![AGENTCAT_TAG_AGENT_SOURCE]).toBe("supplied");
       expect(toolCallEvent!.tags![AGENTCAT_TAG_AGENT_ID]).toBe(
         "opus-4.80-1m|claude-code|k3n9x",
@@ -157,7 +157,7 @@ describe("Event Tags & Properties", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
 
       await new Promise((resolve) => setTimeout(resolve, 50));
       const events = eventCapture.getEvents();
@@ -281,7 +281,7 @@ describe("Event Tags & Properties", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
     });
 
     it("should handle null return from callback", async () => {

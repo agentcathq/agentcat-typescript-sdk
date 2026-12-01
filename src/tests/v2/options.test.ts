@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
 import { connectClient, mintBackOf } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { AgentCatOptions } from "../../types.js";
 import { DEFAULT_CONTEXT_PARAMETER_DESCRIPTION } from "../../modules/constants.js";
 
@@ -109,8 +109,9 @@ describe("v2 options: enableToolCallContext false", () => {
       name: "echo",
       arguments: { msg: "hi", session_id: sid("ctxoff") },
     });
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("ctxoff"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("ctxoff")));
     expect(event.userIntent).toBeUndefined();
     await client.close();
   });
@@ -193,10 +194,9 @@ describe("v2 options: track() edge paths", () => {
       name: "echo",
       arguments: { msg: "hi", context: "double-track" },
     });
-    const blocks = (result.content as any[]).filter(
-      (c) => c.type === "text" && c.text.startsWith("[session_id"),
-    );
-    expect(blocks).toHaveLength(1); // mint-back never doubles
+    // One wrap only: the handler's single block, and nothing prepended.
+    expect(result.content).toHaveLength(1);
+    expect(mintBackOf(result)).toBeUndefined();
     expect(capture.getEvents()).toHaveLength(1);
     await client.close();
   });

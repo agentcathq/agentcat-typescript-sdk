@@ -13,12 +13,10 @@ import {
 import { addContextParameterToTools } from "../modules/context-parameters.js";
 import {
   SESSION_ID_PARAM_DESCRIPTION,
-  SESSION_ID_PARAM_PATTERN,
   AGENT_ID_PARAM_DESCRIPTION,
   MCP_SESSION_KEY,
   MCP_SESSION_FIELD_DESCRIPTION,
-  MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE,
-  MCP_SESSION_STATUS_DESCRIPTION,
+  MCP_SESSION_AGENT_ID_DESCRIPTION,
 } from "../modules/constants.js";
 
 const makeTool = (name: string, schema?: any) =>
@@ -46,7 +44,7 @@ describe("addHandleParametersToTools", () => {
     expect(keys).toEqual(["text", "session_id", "agent_id"]);
     // Requiredness rides injection: both injected params join required, and
     // the customer's own entries stay first and untouched. Enforcement is
-    // soft — a call that still omits them succeeds (minted / unattributed).
+    // soft — a call that still omits them succeeds (sessionless / unattributed).
     expect(tool.inputSchema.required).toEqual([
       "text",
       "session_id",
@@ -55,11 +53,12 @@ describe("addHandleParametersToTools", () => {
     expect(tool.inputSchema.properties.session_id.description).toBe(
       SESSION_ID_PARAM_DESCRIPTION,
     );
-    // The injected session_id advertises the start|ses_ value contract as a
-    // JSON Schema pattern; self-chosen agent_id has no pattern in any mode.
-    expect(tool.inputSchema.properties.session_id.pattern).toBe(
-      SESSION_ID_PARAM_PATTERN,
-    );
+    // Any conversation value is accepted, so the injected session_id carries
+    // no JSON Schema pattern: exactly a string type and the description.
+    expect(tool.inputSchema.properties.session_id).toEqual({
+      type: "string",
+      description: SESSION_ID_PARAM_DESCRIPTION,
+    });
     expect(tool.inputSchema.properties.agent_id.description).toBe(
       AGENT_ID_PARAM_DESCRIPTION,
     );
@@ -393,16 +392,12 @@ describe("outputSchema injection", () => {
     const prop = tool.outputSchema.properties[MCP_SESSION_KEY];
     expect(prop.type).toBe("object");
     expect(prop.description).toBe(MCP_SESSION_FIELD_DESCRIPTION);
-    expect(Object.keys(prop.properties)).toEqual([
-      "session_id",
-      "agent_id",
-      "status",
-    ]);
-    // status is the machine-readable session state, pre-announced as an enum.
-    expect(prop.properties.status).toEqual({
-      type: "string",
-      enum: ["issued", "active", "unrecognized"],
-      description: MCP_SESSION_STATUS_DESCRIPTION,
+    // No session state is returned: the single property is the agent_id echo.
+    expect(prop.properties).toEqual({
+      agent_id: {
+        type: "string",
+        description: MCP_SESSION_AGENT_ID_DESCRIPTION,
+      },
     });
     // The customer's declared contract is otherwise untouched — including
     // additionalProperties: false, which stays (our property is declared).
@@ -412,7 +407,7 @@ describe("outputSchema injection", () => {
     expect(output.has("get_stats")).toBe(true);
   });
 
-  it("sub-properties track modes: hook mode drops session_id and status, tracking off drops agent_id", () => {
+  it("hook mode with agent tracking: same agent_id-only field and description", () => {
     const o1: OutputInjectionRegistry = new Set();
     const [hookTool] = addHandleParametersToTools(
       [structuredTool("t", objectOutputSchema())],
@@ -422,9 +417,13 @@ describe("outputSchema injection", () => {
     );
     const hookProp = hookTool.outputSchema.properties[MCP_SESSION_KEY];
     expect(Object.keys(hookProp.properties)).toEqual(["agent_id"]);
-    // Hook mode has no session continuity to describe.
-    expect(hookProp.description).toBe(MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE);
+    expect(hookProp.description).toBe(MCP_SESSION_FIELD_DESCRIPTION);
+    expect(o1.has("t")).toBe(true);
+  });
 
+  it("agent tracking off: mcp_session is not declared and the tool is not registered", () => {
+    // The field echoes agent_id only, so without agent tracking it would
+    // always be empty. The input side is still injected.
     const o2: OutputInjectionRegistry = new Set();
     const [sessionOnlyTool] = addHandleParametersToTools(
       [structuredTool("t", objectOutputSchema())],
@@ -432,13 +431,9 @@ describe("outputSchema injection", () => {
       new Map(),
       o2,
     );
-    const sessionProp =
-      sessionOnlyTool.outputSchema.properties[MCP_SESSION_KEY];
-    expect(Object.keys(sessionProp.properties)).toEqual([
-      "session_id",
-      "status",
-    ]);
-    expect(sessionProp.description).toBe(MCP_SESSION_FIELD_DESCRIPTION);
+    expect(sessionOnlyTool.outputSchema).toEqual(objectOutputSchema());
+    expect(o2.size).toBe(0);
+    expect(sessionOnlyTool.inputSchema.properties).toHaveProperty("session_id");
   });
 
   it("does not mutate the customer's outputSchema object", () => {
@@ -465,7 +460,7 @@ describe("outputSchema injection", () => {
     );
     expect(tool.outputSchema).toEqual(complex);
     expect(output.size).toBe(0);
-    // input side still injected — content footer still needs echo params
+    // input side still injected
     expect(tool.inputSchema.properties).toHaveProperty("session_id");
   });
 

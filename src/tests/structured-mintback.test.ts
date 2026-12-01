@@ -85,6 +85,13 @@ async function setupLowLevelStructured(trackOptions: any = {}) {
   };
 }
 
+const AGENT = "opus-4.80-1m|claude-code|k3n9x";
+
+const sessionBlockOf = (result: any) =>
+  (result.content as any[]).find(
+    (c: any) => c.type === "text" && c.text.startsWith("[session_id"),
+  );
+
 describe("structured mint-back: high-level (V2) path", () => {
   let capture: EventCapture;
   beforeEach(async () => {
@@ -96,27 +103,42 @@ describe("structured mint-back: high-level (V2) path", () => {
     await capture.stop();
   });
 
-  // THE BUG (PROD): a structuredContent-only consumer (Claude Code) never
-  // sees the content footer, so it can never learn its handles. This test
-  // reads ONLY structuredContent. Bonus: the SDK client ajv-validates the
-  // result against the listed outputSchema, so passing also proves the
-  // injected declaration satisfies a strict validating client end to end.
-  it("structuredContent-only consumer discovers minted handles", async () => {
+  // A structuredContent-only consumer (Claude Code) never sees content text.
+  // This test reads ONLY structuredContent. Bonus: the SDK client
+  // ajv-validates the result against the listed outputSchema, so passing also
+  // proves the injected declaration satisfies a strict validating client.
+  it("structuredContent-only consumer re-reads its agent_id; no session state is returned", async () => {
     const { server, client, cleanup } = await setupTestServerAndClient();
     track(server, "proj_test", { enableAgentTracking: true });
     await client.listTools();
     const result: any = await client.callTool({
       name: "get_stats",
-      arguments: { context: "checking stats" },
+      arguments: { context: "checking stats", agent_id: AGENT },
     });
     const sc = result.structuredContent;
-    const mint = sc.mcp_session;
-    expect(mint.session_id).toMatch(/^ses_/);
-    expect(mint).not.toHaveProperty("agent_id");
-    expect(mint.status).toBe("issued");
+    expect(sc.mcp_session).toEqual({ agent_id: AGENT });
     expect(sc.count).toBe(0); // customer payload intact
     // The mirror leads so it survives client-side truncation of long results.
     expect(Object.keys(sc)[0]).toBe("mcp_session");
+    await cleanup();
+  });
+
+  it("nothing to echo (no agent_id sent): structuredContent is the customer's alone", async () => {
+    const { server, client, cleanup } = await setupTestServerAndClient();
+    track(server, "proj_test", { enableAgentTracking: true });
+    await client.listTools();
+    for (const args of [
+      { context: "checking stats" }, // omitted
+      { context: "checking stats", session_id: "start" }, // old sentinel
+      { context: "checking stats", session_id: "conv-1" }, // supplied
+    ]) {
+      const result: any = await client.callTool({
+        name: "get_stats",
+        arguments: args,
+      });
+      expect(result.structuredContent).toEqual({ count: 0 });
+      expect(result.content).toEqual([{ type: "text", text: "0 todos" }]);
+    }
     await cleanup();
   });
 
@@ -127,37 +149,50 @@ describe("structured mint-back: high-level (V2) path", () => {
     const stats = tools.find((t) => t.name === "get_stats")!;
     const prop = (stats.outputSchema as any).properties.mcp_session;
     expect(prop.type).toBe("object");
-    expect(Object.keys(prop.properties)).toEqual([
-      "session_id",
-      "agent_id",
-      "status",
-    ]);
+    expect(Object.keys(prop.properties)).toEqual(["agent_id"]);
     const addTodo = tools.find((t) => t.name === "add_todo")!;
     expect(addTodo.outputSchema).toBeUndefined();
     await cleanup();
   });
 
-  it("steady state: supplied handles are re-echoed on every response; text block stays mint-only", async () => {
+  it("agent tracking off: mcp_session is neither declared nor mirrored", async () => {
     const { server, client, cleanup } = await setupTestServerAndClient();
-    track(server, "proj_test", { enableAgentTracking: true });
-    await client.listTools();
+    track(server, "proj_test", {});
+    const { tools } = await client.listTools();
+    const stats = tools.find((t) => t.name === "get_stats")!;
+    expect(JSON.stringify(stats.outputSchema)).not.toContain("mcp_session");
     const result: any = await client.callTool({
       name: "get_stats",
       arguments: {
         context: "checking stats",
-        session_id: sid("fixed"),
-        agent_id: "opus-4.80-1m|claude-code|k3n9x",
+        session_id: "conv-1",
+        agent_id: AGENT,
       },
     });
-    const mint = result.structuredContent.mcp_session;
-    expect(mint.session_id).toBe(sid("fixed"));
-    expect(mint.agent_id).toBe("opus-4.80-1m|claude-code|k3n9x");
-    expect(mint.status).toBe("active");
-    // the text block is a mint-time announcement only — none in steady state
-    const block = (result.content as any[]).find(
-      (c: any) => c.type === "text" && c.text.startsWith("[session_id"),
-    );
-    expect(block).toBeUndefined();
+    expect(result.structuredContent).toEqual({ count: 0 });
+    await cleanup();
+  });
+
+  it("steady state: agent_id is re-echoed on every response; the session value is never echoed; no text block", async () => {
+    const { server, client, cleanup } = await setupTestServerAndClient();
+    track(server, "proj_test", { enableAgentTracking: true });
+    await client.listTools();
+    for (let i = 0; i < 2; i++) {
+      const result: any = await client.callTool({
+        name: "get_stats",
+        arguments: {
+          context: "checking stats",
+          session_id: sid("fixed"),
+          agent_id: AGENT,
+        },
+      });
+      expect(result.structuredContent.mcp_session).toEqual({
+        agent_id: AGENT,
+      });
+      expect(JSON.stringify(result)).not.toContain(sid("fixed"));
+      expect(sessionBlockOf(result)).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+    }
     await cleanup();
   });
 
@@ -165,10 +200,13 @@ describe("structured mint-back: high-level (V2) path", () => {
     const { server, client, cleanup } = await setupTestServerAndClient();
     track(server, "proj_test", { enableAgentTracking: true });
     await client.listTools();
-    await client.callTool({
+    const result: any = await client.callTool({
       name: "get_stats",
-      arguments: { context: "checking stats" },
+      arguments: { context: "checking stats", agent_id: AGENT },
     });
+    // The mirror did reach the wire…
+    expect(result.structuredContent.mcp_session).toEqual({ agent_id: AGENT });
+    // …but the event records the customer's original result.
     const event = capture.findEventByType("mcp:tools/call")!;
     const published = JSON.stringify(event.response);
     expect(published).not.toContain("mcp_session");
@@ -177,19 +215,25 @@ describe("structured mint-back: high-level (V2) path", () => {
     await cleanup();
   });
 
-  it("content-only tools are unaffected: block leads content, no structuredContent conjured", async () => {
+  it("content-only tools are unaffected: no block is prepended, no structuredContent conjured", async () => {
     const { server, client, cleanup } = await setupTestServerAndClient();
     track(server, "proj_test", { enableAgentTracking: true });
     await client.listTools();
-    const result: any = await client.callTool({
-      name: "add_todo",
-      arguments: { text: "buy milk", context: "testing" },
-    });
-    expect(result.structuredContent).toBeUndefined();
-    // Prepended as the FIRST content element so it survives truncation.
-    const first = (result.content as any[])[0];
-    expect(first.type).toBe("text");
-    expect(first.text).toMatch(/^\[session_id issued/);
+    for (const session_id of [undefined, "start", "conv-1"]) {
+      const result: any = await client.callTool({
+        name: "add_todo",
+        arguments: {
+          text: "buy milk",
+          context: "testing",
+          agent_id: AGENT,
+          ...(session_id ? { session_id } : {}),
+        },
+      });
+      expect(result.structuredContent).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0].text).toMatch(/^Added todo: "buy milk"/);
+      expect(sessionBlockOf(result)).toBeUndefined();
+    }
     await cleanup();
   });
 });
@@ -204,32 +248,42 @@ describe("structured mint-back: low-level (V1) path", () => {
     await capture.stop();
   });
 
-  it("mints into structuredContent on the V1 path too", async () => {
+  it("mirrors the agent_id echo into structuredContent on the V1 path too", async () => {
     const { client, cleanup } = await setupLowLevelStructured();
     await client.listTools();
-    const result: any = await client.callTool({ name: "stats", arguments: {} });
-    const mint = result.structuredContent.mcp_session;
-    expect(mint.session_id).toMatch(/^ses_/);
-    expect(mint).not.toHaveProperty("agent_id");
-    expect(mint.status).toBe("issued");
+    const result: any = await client.callTool({
+      name: "stats",
+      arguments: { agent_id: AGENT, session_id: "conv-1" },
+    });
+    expect(result.structuredContent.mcp_session).toEqual({ agent_id: AGENT });
     expect(result.structuredContent.count).toBe(42);
     expect(Object.keys(result.structuredContent)[0]).toBe("mcp_session");
+    expect(result.content).toEqual([{ type: "text", text: "42 things" }]);
     const event = capture.findEventByType("mcp:tools/call")!;
     expect(JSON.stringify(event.response)).not.toContain("mcp_session");
     await cleanup();
   });
 
-  it("composed outputSchema: schema untouched, no mirror, text block still delivers", async () => {
+  it("no agent_id sent: nothing is mirrored and no text block is prepended", async () => {
+    const { client, cleanup } = await setupLowLevelStructured();
+    await client.listTools();
+    const result: any = await client.callTool({ name: "stats", arguments: {} });
+    expect(result.structuredContent).toEqual({ count: 42 });
+    expect(result.content).toEqual([{ type: "text", text: "42 things" }]);
+    await cleanup();
+  });
+
+  it("composed outputSchema: schema untouched, no mirror, and no text block either", async () => {
     const { client, cleanup } = await setupLowLevelStructured();
     const { tools } = await client.listTools();
     const poly = tools.find((t) => t.name === "poly")!;
     expect(JSON.stringify(poly.outputSchema)).not.toContain("mcp_session");
-    const result: any = await client.callTool({ name: "poly", arguments: {} });
-    expect(result.structuredContent.mcp_session).toBeUndefined();
-    expect(result.structuredContent.a).toBe("x");
-    const first = (result.content as any[])[0];
-    expect(first.type).toBe("text");
-    expect(first.text).toMatch(/^\[session_id issued/);
+    const result: any = await client.callTool({
+      name: "poly",
+      arguments: { agent_id: AGENT },
+    });
+    expect(result.structuredContent).toEqual({ a: "x" });
+    expect(result.content).toEqual([{ type: "text", text: "poly" }]);
     await cleanup();
   });
 
@@ -240,24 +294,30 @@ describe("structured mint-back: low-level (V1) path", () => {
     await client.listTools();
     const result: any = await client.callTool({
       name: "stats",
-      arguments: { agent_id: "opus-4.80-1m|claude-code|k3n9x" },
+      arguments: { agent_id: AGENT },
     });
     const mint = result.structuredContent.mcp_session;
-    expect(mint).not.toHaveProperty("session_id");
-    expect(mint).not.toHaveProperty("status");
-    expect(mint.agent_id).toBe("opus-4.80-1m|claude-code|k3n9x");
+    expect(mint).toEqual({ agent_id: AGENT });
     await cleanup();
   });
 
-  it("no tools/list ever (no registry): mirror applies — a list-less client cannot be validating", async () => {
+  it("no tools/list ever: the agent_id mirror still applies on a pre-listing call", async () => {
     const { server, cleanup } = await setupLowLevelStructured();
     // Drive the wrapped handler directly without ever listing tools.
     const handler = (server as any)._requestHandlers.get("tools/call");
     const result: any = await handler(
+      {
+        method: "tools/call",
+        params: { name: "stats", arguments: { agent_id: AGENT } },
+      },
+      {},
+    );
+    expect(result.structuredContent.mcp_session).toEqual({ agent_id: AGENT });
+    const none: any = await handler(
       { method: "tools/call", params: { name: "stats", arguments: {} } },
       {},
     );
-    expect(result.structuredContent.mcp_session.session_id).toMatch(/^ses_/);
+    expect(none.structuredContent).toEqual({ count: 42 });
     await cleanup();
   });
 });

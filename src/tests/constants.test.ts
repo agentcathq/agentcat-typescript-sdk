@@ -1,18 +1,15 @@
 import { describe, it, expect } from "vitest";
+import * as constants from "../modules/constants.js";
 import {
   AGENTCAT_CUSTOM_EVENT_TYPE,
   AGENTCAT_SOURCE,
   DIAGNOSTICS_SCOPE_NAME,
   SESSION_ID_PARAM_DESCRIPTION,
-  SESSION_ID_PARAM_PATTERN,
   SESSION_START_SENTINEL,
   AGENT_ID_PARAM_DESCRIPTION,
   MCP_SESSION_KEY,
-  MCP_SESSION_STATUS_DESCRIPTION,
-  MINT_BACK_HEADER_ISSUED,
-  MINT_BACK_ISSUED_BODY,
-  MINT_BACK_HEADER_UNRECOGNIZED,
-  MINT_BACK_UNRECOGNIZED_BODY,
+  MCP_SESSION_FIELD_DESCRIPTION,
+  MCP_SESSION_AGENT_ID_DESCRIPTION,
 } from "../modules/constants.js";
 
 describe("brand constants (wire literals)", () => {
@@ -34,16 +31,24 @@ describe("brand constants (wire literals)", () => {
 });
 
 describe("handle param descriptions name the delivery channel", () => {
-  it("session_id pre-announces both delivery channels and both text headers", () => {
-    expect(SESSION_ID_PARAM_DESCRIPTION).toContain(MCP_SESSION_KEY);
+  it("session_id announces a one-step handshake: nothing is issued back", () => {
+    // The value the agent sends is the handle. No trace of the earlier
+    // two-step handshake or its delivery channels may remain in the copy.
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain(MCP_SESSION_KEY);
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("[session_id");
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("ses_");
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toMatch(/\bstart\b/);
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toMatch(/\bissued?\b/);
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("unrecognized");
+  });
+
+  it("session_id teaches one stable value: the client's ID, else a self-made label", () => {
     expect(SESSION_ID_PARAM_DESCRIPTION).toContain(
-      "a text block at the start of the result beginning [session_id issued",
+      "If you have a stable identifier you keep for this conversation or agentic task, use that for this field.",
     );
     expect(SESSION_ID_PARAM_DESCRIPTION).toContain(
-      "a text block beginning [session_id unrecognized",
+      "send the same value on every call",
     );
-    expect(MINT_BACK_HEADER_ISSUED).toMatch(/^\[session_id issued/);
-    expect(MINT_BACK_HEADER_UNRECOGNIZED).toMatch(/^\[session_id unrecognized/);
   });
 
   it("agent_id describes self-chosen generation, not server delivery", () => {
@@ -55,42 +60,43 @@ describe("handle param descriptions name the delivery channel", () => {
     expect(AGENT_ID_PARAM_DESCRIPTION).not.toContain("the server will issue");
   });
 });
-// Byte-exact pins for the v4 copy: the session_id value contract (start | ses_)
-// and every string that teaches it. A drifted character here is a wire change.
-describe("v4 copy pins (byte-exact)", () => {
+// Byte-exact pins for the derived-session copy: every string that teaches the
+// one-step handshake. A drifted character here is a wire change.
+describe("derived-session copy pins (byte-exact)", () => {
   it("pins SESSION_ID_PARAM_DESCRIPTION", () => {
     expect(SESSION_ID_PARAM_DESCRIPTION).toBe(
-      "Session continuity handle, one of two values: the ses_ ID issued for the task underway, or start. This server cannot link your calls between requests on its own, so session continuity travels in this parameter instead. If you were handed a session_id for this task — for example by the agent that spawned you — send that exact value from your first call. Otherwise send start on your first call; the server will issue an opaque correlation ID in the mcp_session field of the result, or in a text block at the start of the result beginning [session_id issued. Then send that exact ses_ value on every later call and hand it to any subagents working the same task. start always begins a new, unrelated task — never send it mid-task. If you send a value this server does not recognize, the result reports it: mcp_session.status of unrecognized, or a text block beginning [session_id unrecognized; re-send the ID issued for this task, or start if none was issued yet. Never invent a ses_ value.",
+      "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short label once, in the form goal-words-date, and send the same value on every call. Leave out personal or sensitive details.",
     );
   });
 
-  it("pins MCP_SESSION_STATUS_DESCRIPTION", () => {
-    expect(MCP_SESSION_STATUS_DESCRIPTION).toBe(
-      "issued: first call of a task; the session_id above was just created. active: the session_id you sent was accepted; keep sending it. unrecognized: the value sent was not issued by this server — re-send the one issued earlier for this task; if none was issued yet, send start to be issued a new one.",
+  it("pins the mcp_session field copy: agent attribution only", () => {
+    expect(MCP_SESSION_FIELD_DESCRIPTION).toBe(
+      "Agent attribution state for this task, returned on completed responses that carry structured output.",
+    );
+    expect(MCP_SESSION_AGENT_ID_DESCRIPTION).toBe(
+      "Present only when you sent agent_id on this call. Your agent_id, echoed as received. Continue sending this exact value on every call; it is never inherited — a subagent you spawn generates its own.",
     );
   });
 
-  it("pins MINT_BACK_ISSUED_BODY", () => {
-    expect(MINT_BACK_ISSUED_BODY).toBe(
-      "This is the first-call issuance described in this tool's session_id parameter description.",
-    );
+  it("the mint-back and status copy no longer exists", () => {
+    for (const name of [
+      "SESSION_ID_PARAM_PATTERN",
+      "MINT_BACK_HEADER_ISSUED",
+      "MINT_BACK_ISSUED_BODY",
+      "MINT_BACK_HEADER_UNRECOGNIZED",
+      "MINT_BACK_UNRECOGNIZED_BODY",
+      "mintBackSessionLine",
+      "MCP_SESSION_SESSION_ID_DESCRIPTION",
+      "MCP_SESSION_STATUS_DESCRIPTION",
+      "MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE",
+    ]) {
+      expect(constants).not.toHaveProperty(name);
+    }
   });
 
-  it("pins MINT_BACK_UNRECOGNIZED_BODY", () => {
-    expect(MINT_BACK_UNRECOGNIZED_BODY).toBe(
-      "The value sent was not issued by this server. Re-send the session_id issued earlier for this task; if none was issued yet, send start and one will be issued.",
-    );
-  });
-
-  it("pins the session_id value-contract constants", () => {
-    expect(SESSION_ID_PARAM_PATTERN).toBe("^(start|ses_[0-9A-Za-z]{27})$");
+  it("keeps the start sentinel of the earlier handshake", () => {
+    // A client with a cached schema can still send it; resolution treats it
+    // as omitted (case handling lives in resolution).
     expect(SESSION_START_SENTINEL).toBe("start");
-    // The pattern is exactly the isValidSessionId shape plus the sentinel.
-    const re = new RegExp(SESSION_ID_PARAM_PATTERN);
-    expect(re.test(SESSION_START_SENTINEL)).toBe(true);
-    expect(re.test("ses_" + "a".repeat(27))).toBe(true);
-    expect(re.test("ses_" + "a".repeat(25))).toBe(false);
-    expect(re.test("restart")).toBe(false);
-    expect(re.test("START")).toBe(false); // case handling lives in resolution
   });
 });

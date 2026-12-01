@@ -12,7 +12,7 @@ import {
 } from "./test-utils/client-server-factory.js";
 import { track, publishCustomEvent } from "../index.js";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types";
-import { EventCapture } from "./test-utils.js";
+import { EventCapture, conversationSid } from "./test-utils.js";
 import { PublishEventRequestEventTypeEnum } from "agentcat-api";
 
 describe("redactEvent", () => {
@@ -651,6 +651,7 @@ describe("redactEvent integration tests", () => {
           arguments: {
             text: "Send email to admin@company.com with password reset",
             context: "Adding a todo item for reset task",
+            session_id: "conv-redaction-1",
           },
         },
       },
@@ -686,7 +687,15 @@ describe("redactEvent integration tests", () => {
     ).toBe(false);
 
     // Verify protected fields were NOT redacted
-    expect(toolCallEvent?.sessionId).toMatch(/^ses_/); // Should start with ses_
+    // The session ID is the hash of the raw value and the raw actor ID.
+    expect(toolCallEvent?.sessionId).toBe(
+      conversationSid(
+        toolCallEvent!,
+        "conv-redaction-1",
+        "test-user-123",
+        "test-project",
+      ),
+    );
     expect(toolCallEvent?.projectId).toBe("test-project");
     expect(toolCallEvent?.resourceName).toBe("add_todo");
     expect(toolCallEvent?.eventType).toBe(
@@ -789,6 +798,7 @@ describe("redactEvent integration tests", () => {
           arguments: {
             text: "Task with id reference custom-id-789",
             context: "Adding task with id reference",
+            session_id: "conversation-id-42",
           },
         },
       },
@@ -805,8 +815,20 @@ describe("redactEvent integration tests", () => {
       (e) => e.eventType === PublishEventRequestEventTypeEnum.mcpToolsCall,
     );
 
-    // Protected fields should NOT be redacted
-    expect(toolCallEvent?.sessionId).toMatch(/^ses_/);
+    // Protected fields should NOT be redacted: the session ID is the hash of
+    // the raw value and the raw actor ID, although both contain "id" and the
+    // argument copy of the value is redacted.
+    expect(toolCallEvent?.sessionId).toBe(
+      conversationSid(
+        toolCallEvent!,
+        "conversation-id-42",
+        "user-with-id-123",
+        "test-project",
+      ),
+    );
+    expect(
+      (toolCallEvent?.parameters as any).request.params.arguments.session_id,
+    ).toBe("[REDACTED-ID]");
     expect(toolCallEvent?.actorId).toBeUndefined(); // Not set in this test
 
     // Non-protected fields with 'id' should be redacted
@@ -881,8 +903,10 @@ describe("redactEvent hook integration tests", () => {
     expect(toolCallEvent).toBeDefined();
     expect(toolCallEvent?.parameters).toEqual({ replaced: true });
 
-    // System-managed fields are intact
-    expect(toolCallEvent?.sessionId).toMatch(/^ses_/);
+    // System-managed fields are intact: no value was sent, so the session ID
+    // stays empty and the source tag says so
+    expect(toolCallEvent?.sessionId).toBe("");
+    expect(toolCallEvent?.tags?.agentcat_session_id_source).toBe("omitted");
     expect(toolCallEvent?.projectId).toBe("test-project");
     expect(toolCallEvent?.eventType).toBe(
       PublishEventRequestEventTypeEnum.mcpToolsCall,

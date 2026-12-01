@@ -2,14 +2,10 @@ import { RegisteredTool } from "../types.js";
 import { SESSION_ID_PARAM, AGENT_ID_PARAM } from "./handles.js";
 import {
   SESSION_ID_PARAM_DESCRIPTION,
-  SESSION_ID_PARAM_PATTERN,
   AGENT_ID_PARAM_DESCRIPTION,
   MCP_SESSION_KEY,
   MCP_SESSION_FIELD_DESCRIPTION,
-  MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE,
-  MCP_SESSION_SESSION_ID_DESCRIPTION,
   MCP_SESSION_AGENT_ID_DESCRIPTION,
-  MCP_SESSION_STATUS_DESCRIPTION,
 } from "./constants.js";
 import { GET_MORE_TOOLS_NAME } from "./tools.js";
 import { writeToLog } from "./logging.js";
@@ -160,7 +156,6 @@ function addHandleParametersToTool(
       properties[SESSION_ID_PARAM] = {
         type: "string",
         description: SESSION_ID_PARAM_DESCRIPTION,
-        pattern: SESSION_ID_PARAM_PATTERN,
       };
       recordInjected(registry, toolName, SESSION_ID_PARAM);
       addToRequired(modifiedTool.inputSchema, SESSION_ID_PARAM);
@@ -187,7 +182,9 @@ function addHandleParametersToTool(
     }
   }
 
-  if (outputRegistry) {
+  // mcp_session echoes agent_id only: there is no session state to return,
+  // so without agent tracking the field would always be empty.
+  if (outputRegistry && opts.injectAgentId) {
     addMcpSessionToOutputSchema(modifiedTool, opts, outputRegistry, toolName);
   }
   return modifiedTool;
@@ -227,32 +224,15 @@ function addMcpSessionToOutputSchema(
     );
     return;
   }
-  const subProperties: Record<string, any> = {};
-  if (opts.injectSessionId) {
-    subProperties[SESSION_ID_PARAM] = {
-      type: "string",
-      description: MCP_SESSION_SESSION_ID_DESCRIPTION,
-    };
-  }
-  if (opts.injectAgentId) {
-    subProperties[AGENT_ID_PARAM] = {
-      type: "string",
-      description: MCP_SESSION_AGENT_ID_DESCRIPTION,
-    };
-  }
-  if (opts.injectSessionId) {
-    subProperties.status = {
-      type: "string",
-      enum: ["issued", "active", "unrecognized"],
-      description: MCP_SESSION_STATUS_DESCRIPTION,
-    };
-  }
   copy.properties[MCP_SESSION_KEY] = {
     type: "object",
-    description: opts.injectSessionId
-      ? MCP_SESSION_FIELD_DESCRIPTION
-      : MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE,
-    properties: subProperties,
+    description: MCP_SESSION_FIELD_DESCRIPTION,
+    properties: {
+      [AGENT_ID_PARAM]: {
+        type: "string",
+        description: MCP_SESSION_AGENT_ID_DESCRIPTION,
+      },
+    },
   };
   (tool as any).outputSchema = copy;
   outputRegistry.add(toolName);

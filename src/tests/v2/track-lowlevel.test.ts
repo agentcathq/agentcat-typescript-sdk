@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Server } from "@modelcontextprotocol/server";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { readFileSync, existsSync, statSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
@@ -66,8 +66,9 @@ describe("track() on v2 low-level Server", () => {
       arguments: { msg: "hi", session_id: sid("abc"), context: "why" },
     })) as any;
     expect(result.content[0].text).toBe("echo:hi");
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("abc"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("abc")));
     await client.close();
   });
 
@@ -90,8 +91,9 @@ describe("track() on v2 low-level Server", () => {
         arguments: { msg: "hi", session_id: sid("abc"), context: "why" },
       },
     });
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("abc"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("abc")));
     // Rebuild happened (log beacon), not the heuristic fallback:
     expect(existsSync(LOG_PATH)).toBe(true);
     const appended = readFileSync(LOG_PATH)

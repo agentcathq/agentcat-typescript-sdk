@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Server } from "@modelcontextprotocol/server";
 import * as agentcat from "../../index.js";
-import { connectClient, mintBackOf, handleFrom } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { connectClient, mintBackOf } from "./harness.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { AgentCatOptions } from "../../types.js";
 import {
   AGENTCAT_TAG_AGENT_ID,
@@ -103,23 +103,21 @@ describe("v2 low-level server: explicit handles", () => {
     await client.close();
   });
 
-  it("first call sends start: mints session_id, prepends the mint-back, tags the source", async () => {
+  it("start is omitted: the event has no session id, tag omitted, nothing is prepended", async () => {
     const { client } = await setupLowLevel();
     await client.listTools();
     const result: any = await client.callTool({
       name: "echo",
       arguments: { text: "hi", context: "testing intent", session_id: "start" },
     });
-    const block = mintBackOf(result)!;
-    expect(block).toContain("[session_id issued");
-    expect(block).not.toContain("agent_id");
-    const sessionId = handleFrom(block, "session_id");
-    expect(sessionId).toMatch(/^ses_/);
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
 
+    await capture.flush();
     const event = capture.findEventByType("mcp:tools/call")!;
-    expect(event.sessionId).toBe(sessionId);
+    expect(event.sessionId).toBeFalsy();
     expect(event.tags).toMatchObject({
-      [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+      [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
     });
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
     expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_SOURCE);
@@ -146,7 +144,7 @@ describe("v2 low-level server: explicit handles", () => {
     await client.close();
   });
 
-  it("appends the mint-back on isError results; event.response and event.error stay clean", async () => {
+  it("isError results come back untouched; event.response and event.error stay clean", async () => {
     const { client } = await setupLowLevel();
     await client.listTools();
     const result: any = await client.callTool({
@@ -154,8 +152,7 @@ describe("v2 low-level server: explicit handles", () => {
       arguments: { text: "explode", context: "testing" },
     });
     expect(result.isError).toBe(true);
-    expect(mintBackOf(result)).toContain("[session_id issued");
-    expect(mintBackOf(result)).not.toContain("agent_id");
+    expect(result.content).toEqual([{ type: "text", text: "boom" }]);
 
     const event = capture.findEventByType("mcp:tools/call")!;
     expect(event.isError).toBe(true);
@@ -179,25 +176,28 @@ describe("v2 low-level server: explicit handles", () => {
       }),
     ).rejects.toThrow();
 
+    await capture.flush();
     const event = capture.findEventByType("mcp:tools/call")!;
-    expect(event.sessionId).toBe(sid("boom"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("boom")));
     expect(event.isError).toBe(true);
     expect(event.error?.message).toContain("low-level handler exploded");
     expect(event.error?.stack).toBeTruthy();
     await client.close();
   });
 
-  it("minting call: block on the wire, absent from event.response", async () => {
+  it("first call without a value: the wire result and event.response are exactly the handler result", async () => {
     const { client } = await setupLowLevel();
     await client.listTools();
     const result: any = await client.callTool({
       name: "echo",
       arguments: { text: "hi", context: "testing intent" },
     });
-    expect(mintBackOf(result)).toContain("[session_id issued");
-    expect(mintBackOf(result)).not.toContain("agent_id");
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
 
     const event = capture.findEventByType("mcp:tools/call")!;
+    expect(event.tags).toMatchObject({
+      [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
+    });
     expect(JSON.stringify(event.response)).not.toContain("[session_id");
     expect((event.response as any).content).toEqual([
       { type: "text", text: "echo: hi" },
@@ -205,7 +205,7 @@ describe("v2 low-level server: explicit handles", () => {
     await client.close();
   });
 
-  it("echoed handles: event.response is exactly the handler result", async () => {
+  it("supplied handles: event.response is exactly the handler result", async () => {
     const { client } = await setupLowLevel();
     await client.listTools();
     await client.callTool({
@@ -224,7 +224,7 @@ describe("v2 low-level server: explicit handles", () => {
     await client.close();
   });
 
-  it("an invalid session_id publishes sessionless and tells the agent to re-send", async () => {
+  it("an unknown session_id value is hashed, not rejected: derived session, tag supplied", async () => {
     const { client } = await setupLowLevel();
     await client.listTools();
     const result: any = await client.callTool({
@@ -236,12 +236,14 @@ describe("v2 low-level server: explicit handles", () => {
       },
     });
 
-    expect(mintBackOf(result)).toContain("[session_id unrecognized");
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
 
+    await capture.flush();
     const event = capture.findEventByType("mcp:tools/call")!;
-    expect(event.sessionId).toBe("");
+    expect(event.sessionId).toBe(conversationSid(event, "not-a-real-id"));
     expect(event.tags).toMatchObject({
-      [AGENTCAT_TAG_SESSION_SOURCE]: "invalid",
+      [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
     });
     await client.close();
   });

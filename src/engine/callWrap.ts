@@ -18,8 +18,6 @@ import {
   resolveHandles,
   invokeSessionHook,
   buildHandleTags,
-  buildMintBackText,
-  appendMintBack,
   buildStructuredMintBack,
   mirrorStructuredMintBack,
   HandleResolution,
@@ -131,7 +129,7 @@ async function ensureRegistries(
 /**
  * Wraps the stored tools/call handler via the _requestHandlers map seam.
  * Outermost layer, run exactly once per request: resolution, event build,
- * publish, and mint-back all live here. The inner tap (innerTap.ts) only
+ * publish, and the agent_id echo all live here. The inner tap (innerTap.ts) only
  * strips leftovers and captures stack traces.
  */
 export function installCallWrap(server: MCPServerLike): void {
@@ -156,7 +154,7 @@ export function installCallWrap(server: MCPServerLike): void {
       data?.options?.enableReportMissing === true &&
       name === GET_MORE_TOOLS_NAME;
 
-    // Tracing off: no resolution, no mint-back, no event.
+    // Tracing off: no resolution, no agent_id echo, no event.
     if (data && data.options.enableTracing === false) {
       if (interceptReportMissing(request?.params?.name)) {
         return handleReportMissing({
@@ -187,7 +185,7 @@ export function installCallWrap(server: MCPServerLike): void {
         // (oneOf/allOf/anyOf), which carry no injection record but no
         // customer session_id either. A tool never seen in any listing is
         // likewise ours, so a pre-listing call still validates (spec:
-        // degrades to `invalid`, not `foreign`).
+        // is read as ours, not `foreign`).
         const toolName = request?.params?.name;
         const sessionParamIsOurs = !(
           toolName && getDeclaredSessionParams(data).has(toolName)
@@ -216,6 +214,9 @@ export function installCallWrap(server: MCPServerLike): void {
             request,
             extra,
           );
+        }
+        if (resolution.sessionKey !== undefined) {
+          pending.sessionKey = resolution.sessionKey;
         }
         if (data.options.identify) {
           pending.identity = resolveIdentity(data, request, extra);
@@ -272,7 +273,7 @@ export function installCallWrap(server: MCPServerLike): void {
       }
     }
 
-    // Degraded path: run the tool unstripped — no event, no mint-back.
+    // Degraded path: run the tool unstripped — no event, no agent_id echo.
     if (!tracing) {
       if (interceptReportMissing(request?.params?.name)) {
         return handleReportMissing({
@@ -292,12 +293,10 @@ export function installCallWrap(server: MCPServerLike): void {
         let finalResult = result;
         if (isInputRequiredShape(result)) {
           // Intermediate round: tag it, decorate nothing — the completing
-          // round carries the mint-back.
+          // round carries the agent_id echo.
           event.tags = { ...event.tags, [AGENTCAT_TAG_MRTR]: "input_required" };
         } else {
-          const text = buildMintBackText(resolution);
-          finalResult = text ? appendMintBack(result, text) : result;
-          // Structured mirror, gated by the output-injection registry.
+          // Structured mirror (agent_id echo), gated by the output-injection registry.
           // ensureRegistries makes a missing registry rare (rebuild failed);
           // in that case mirror anyway — the client cannot have a declared
           // schema we know about.

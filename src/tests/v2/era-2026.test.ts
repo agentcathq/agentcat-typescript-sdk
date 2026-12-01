@@ -7,7 +7,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
-import { EventCapture } from "../test-utils.js";
+import { EventCapture, conversationSid } from "../test-utils.js";
 
 let factoryRuns = 0;
 
@@ -95,11 +95,40 @@ describe("2026-07-28 era via createMcpHandler", () => {
       name: "echo",
       arguments: { msg: "solo" },
     })) as any;
-    expect(result.content[1].text).toContain("solo");
+    expect(result.content[0].text).toContain("solo");
     const [event] = capture
       .getEvents()
       .filter((e) => e.resourceName === "echo");
-    expect(event.sessionId).toMatch(/^ses_/);
+    // No session_id value was sent: sessionless, tagged omitted.
+    expect(event.sessionId).toBeFalsy();
+    expect(event.tags?.agentcat_session_id_source).toBe("omitted");
+    await client.close();
+  });
+
+  it("per-request instances derive one session from the same value, with no state shared", async () => {
+    const handler = buildHandler();
+    const client = await connect2026(handler);
+    const runsBefore = factoryRuns;
+
+    for (const msg of ["one", "two"]) {
+      const result = (await client.callTool({
+        name: "echo",
+        arguments: { msg, session_id: 1767225600000 },
+      })) as any;
+      expect(result.isError).toBeFalsy();
+      expect(result.content[0].text).toContain(msg);
+      expect(JSON.stringify(result)).not.toContain("[session_id");
+    }
+    // Each call was served by its own factory instance.
+    expect(factoryRuns - runsBefore).toBeGreaterThanOrEqual(2);
+
+    await capture.flush();
+    const events = capture.getEvents().filter((e) => e.resourceName === "echo");
+    expect(events).toHaveLength(2);
+    for (const event of events) {
+      expect(event.sessionId).toBe(conversationSid(event, "1767225600000"));
+      expect(event.tags?.agentcat_session_id_source).toBe("supplied");
+    }
     await client.close();
   });
 });

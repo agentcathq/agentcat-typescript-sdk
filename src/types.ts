@@ -150,6 +150,8 @@ export interface Event {
 export interface PendingEventFields {
   /** Raw resolveSessionId hook value (pre-derivation). */
   sessionHookValue?: Promise<string | null>;
+  /** Conversation value the agent sent as session_id (pre-derivation). */
+  sessionKey?: string;
   identity?: Promise<UserIdentity | null>;
   tags?: Promise<Record<string, string> | null>;
   properties?: Promise<Record<string, any> | null>;

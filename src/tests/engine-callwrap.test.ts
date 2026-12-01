@@ -19,7 +19,7 @@ import {
 } from "../engine/registry.js";
 import { v2Adapter } from "../adapters/v2.js";
 import { setServerTrackingData } from "../modules/internal.js";
-import { EventCapture, sid } from "./test-utils.js";
+import { EventCapture, sid, conversationSid } from "./test-utils.js";
 
 describe("MRTR helpers", () => {
   it("isInputRequiredShape matches only resultType === 'input_required'", () => {
@@ -108,14 +108,19 @@ describe("installCallWrap (synthetic seam)", () => {
       {},
     );
     expect(seenArgs).toEqual({ msg: "hi" });
-    // supplied task honored + mint-back only mints agent/nothing new
+    // The supplied value is hashed in the background pipeline, never adopted.
+    await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(1);
-    expect(events[0].sessionId).toBe(sid("supplied"));
+    expect(events[0].sessionId).toBe(
+      conversationSid(events[0], sid("supplied")),
+    );
+    expect(events[0].tags?.agentcat_session_id_source).toBe("supplied");
     expect(
       (events[0].parameters as any).request.params.arguments.session_id,
     ).toBe(sid("supplied"));
-    expect(result.content.length).toBeGreaterThanOrEqual(1);
+    // Nothing is prepended: the result is the handler's own.
+    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
   });
 
   it("tags intermediate input_required rounds and skips mint-back on them", async () => {
@@ -132,7 +137,7 @@ describe("installCallWrap (synthetic seam)", () => {
       { mcpReq: { inputResponses: undefined } },
     );
     expect(result.resultType).toBe("input_required");
-    expect(result.content).toBeUndefined(); // untouched — no mint-back append
+    expect(result.content).toBeUndefined(); // untouched
     const [event] = capture.getEvents();
     expect(event.tags?.agentcat_mrtr).toBe("input_required");
   });
@@ -166,7 +171,7 @@ describe("installCallWrap (synthetic seam)", () => {
       },
       {},
     );
-    expect(result.content[1].text).toContain("full tool list");
+    expect(result.content[0].text).toContain("full tool list");
     const [event] = capture.getEvents();
     expect(event.resourceName).toBe("get_more_tools");
     expect(event.userIntent).toBe("need csv export");
@@ -674,16 +679,35 @@ describe("finish() fault containment", () => {
   });
 
   it("returns the raw customer result when post-handler decoration throws", async () => {
-    // Array.isArray passes but spreading throws — trips appendMintBack
-    // inside finish() after the handler has already succeeded.
-    const evil: any = [{ type: "text", text: "ok" }];
-    evil[Symbol.iterator] = () => {
-      throw new Error("decoration boom");
+    // A structuredContent that is a plain object by every check but throws
+    // when spread — trips mirrorStructuredMintBack (the agent_id echo) inside
+    // finish() after the handler has already succeeded.
+    const evil = new Proxy(
+      { count: 1 },
+      {
+        ownKeys() {
+          throw new Error("decoration boom");
+        },
+      },
+    );
+    const customerResult = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: evil,
     };
-    const customerResult = { content: evil };
-    const wrapped = trackFake(fakeServer(async () => customerResult));
+    const server = fakeServer(async () => customerResult);
+    const wrapped = trackFake(server, { enableAgentTracking: true });
+    setOutputInjectionRegistry(server, new Set(["echo"]));
 
-    const result = await wrapped(callEcho, {});
+    const result = await wrapped(
+      {
+        method: "tools/call",
+        params: {
+          name: "echo",
+          arguments: { msg: "hi", agent_id: "opus|cc|k3n9x" },
+        },
+      },
+      {},
+    );
 
     expect(result).toBe(customerResult);
     expect(writeToLog).toHaveBeenCalledWith(

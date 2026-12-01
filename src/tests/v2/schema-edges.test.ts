@@ -3,7 +3,7 @@ import { Server } from "@modelcontextprotocol/server";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
 import { AgentCatOptions } from "../../types.js";
-import { SESSION_ID_PARAM_PATTERN } from "../../modules/constants.js";
+import { SESSION_ID_PARAM_DESCRIPTION } from "../../modules/constants.js";
 
 /**
  * Injection edge shapes through a real v2 low-level Server: the listing a
@@ -61,8 +61,11 @@ describe("v2 schema edges: input injection", () => {
     const tool = listed.find((t) => t.name === "bare")!;
     const schema = tool.inputSchema as any;
     expect(schema.type).toBe("object");
-    expect(schema.properties.session_id).toBeDefined();
-    expect(schema.properties.session_id.pattern).toBe(SESSION_ID_PARAM_PATTERN);
+    // Any conversation value is accepted: no pattern on the injected param.
+    expect(schema.properties.session_id).toEqual({
+      type: "string",
+      description: SESSION_ID_PARAM_DESCRIPTION,
+    });
     expect(schema.properties.agent_id).toBeDefined();
     expect(schema.properties.context).toBeDefined();
     expect(schema.required).toContain("session_id");
@@ -134,14 +137,11 @@ describe("v2 schema edges: outputSchema injection", () => {
     const stats = listed.find((t) => t.name === "stats")!;
     const prop = ((stats.outputSchema as any).properties as any).mcp_session;
     expect(prop.type).toBe("object");
-    expect(Object.keys(prop.properties)).toEqual([
-      "session_id",
-      "agent_id",
-      "status",
-    ]);
+    // No session state is returned: the agent_id echo is the only property.
+    expect(Object.keys(prop.properties)).toEqual(["agent_id"]);
   });
 
-  it("omits agent_id from mcp_session when agent tracking is off", async () => {
+  it("declares no mcp_session at all when agent tracking is off", async () => {
     const listed = await listWithTools(
       [
         {
@@ -157,8 +157,12 @@ describe("v2 schema edges: outputSchema injection", () => {
       { enableAgentTracking: false },
     );
     const stats = listed.find((t) => t.name === "stats")!;
-    const prop = ((stats.outputSchema as any).properties as any).mcp_session;
-    expect(Object.keys(prop.properties)).toEqual(["session_id", "status"]);
+    // The field echoes agent_id only, so it would always be empty here.
+    expect((stats.outputSchema as any).properties).toEqual({
+      count: { type: "number" },
+    });
+    // The input side is still injected.
+    expect((stats.inputSchema as any).properties).toHaveProperty("session_id");
   });
 
   it("leaves composed (anyOf) outputSchemas untouched", async () => {

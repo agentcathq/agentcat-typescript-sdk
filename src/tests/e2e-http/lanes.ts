@@ -31,8 +31,9 @@ import type { AgentCatOptions } from "../../types.js";
 import type { EventCapture } from "../test-utils.js";
 import { buildV1Toolkit, buildV2Toolkit, type ToolSink } from "./toolkit.js";
 
-// Shared mint-back helpers — one source of truth with the v2 suite.
-export { mintBackOf, handleFrom } from "../v2/harness.js";
+// Shared helper that finds a prepended [session_id …] block (there must be
+// none) — one source of truth with the v2 suite.
+export { mintBackOf } from "../v2/harness.js";
 
 export const E2E_PROJECT_ID = "proj_test";
 
@@ -360,16 +361,18 @@ export function laneById(id: LaneId): Lane {
 // ---------------------------------------------------------------------------
 
 /**
- * Waits until the capture holds at least `count` events and returns them.
- * Always use this over trusting in-process ordering — events cross a real
- * socket boundary in this suite.
+ * Waits until the capture holds at least `count` events, and until each has
+ * finished the queue pipeline, then returns them. The pipeline's first stage
+ * derives the prompted-mode session ID and stamps identity, so assertions on
+ * either need it done. Always use this over trusting in-process ordering —
+ * events cross a real socket boundary in this suite.
  */
 export async function waitForEvents(
   capture: EventCapture,
   count: number,
   timeout = 2000,
 ) {
-  return await vi.waitFor(
+  await vi.waitFor(
     () => {
       const events = capture.getEvents();
       if (events.length < count) {
@@ -377,10 +380,11 @@ export async function waitForEvents(
           `expected >= ${count} captured events, saw ${events.length}`,
         );
       }
-      return events;
     },
     { timeout, interval: 20 },
   );
+  await capture.flush();
+  return capture.getEvents();
 }
 
 /** Fixed settle for pipeline-mutation assertions (redaction etc.). */
