@@ -14,6 +14,7 @@ import {
   AGENTCAT_TAG_PROTOCOL_VERSION,
   AGENTCAT_TAG_SESSION_SOURCE,
   AGENTCAT_TAG_SESSION_KEY,
+  AGENTCAT_TAG_SESSION_VERSION,
 } from "../modules/constants.js";
 
 // Tool-call events now always carry SDK-owned handle tags, merged AFTER the
@@ -25,6 +26,7 @@ const SDK_TAG_KEYS = [
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
+  AGENTCAT_TAG_SESSION_VERSION,
 ];
 
 function customerTags(

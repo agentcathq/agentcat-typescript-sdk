@@ -17,6 +17,9 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   given ID of the identified user (when the `identify` hook resolves one) and the UTC date of the
   call into the `ses_` session ID. A conversation that crosses UTC midnight becomes two sessions.
   Anonymous callers that send the same value on the same day share a session.
+- Beta (`2.3.0-beta.2`): tool-call events from this session logic carry the tag
+  `agentcat_session_version` = `2`, so the AgentCat backend can tell them from the two-step
+  handshake of older versions.
 - The value the agent sent goes out, before hashing, as the tag `agentcat_session_key` (at most
   200 characters, line breaks replaced by spaces).
 - A call with no `session_id`, an empty one, or `start` publishes its event with no session ID,

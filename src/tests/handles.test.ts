@@ -275,6 +275,7 @@ describe("buildHandleTags", () => {
     };
     expect(buildHandleTags(res, "2026-07-28")).toEqual({
       agentcat_session_id_source: "supplied",
+      agentcat_session_version: "2",
       agentcat_agent_id: A,
       agentcat_agent_id_source: "supplied",
       agentcat_protocol_version: "2026-07-28",
@@ -303,6 +304,32 @@ describe("buildHandleTags", () => {
     };
     expect(buildHandleTags(res)).not.toHaveProperty("agentcat_session_key");
   });
+
+  it.each(["supplied", "omitted"] as const)(
+    "marks the derived session logic with a version for source %s",
+    (sessionSource) => {
+      const res: HandleResolution = {
+        sessionId: "",
+        sessionSource,
+        hookMode: false,
+      };
+      expect(buildHandleTags(res).agentcat_session_version).toBe("2");
+    },
+  );
+
+  it.each(["hook", "foreign"] as const)(
+    "sends no session version for source %s",
+    (sessionSource) => {
+      const res: HandleResolution = {
+        sessionId: T,
+        sessionSource,
+        hookMode: sessionSource === "hook",
+      };
+      expect(buildHandleTags(res)).not.toHaveProperty(
+        "agentcat_session_version",
+      );
+    },
+  );
 
   it("omits agent and protocol keys when absent", () => {
     const res: HandleResolution = {

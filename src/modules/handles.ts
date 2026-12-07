@@ -6,6 +6,8 @@ import {
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_SESSION_SOURCE,
   AGENTCAT_TAG_SESSION_KEY,
+  AGENTCAT_TAG_SESSION_VERSION,
+  AGENTCAT_SESSION_VERSION,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
 } from "./constants.js";
@@ -203,6 +205,9 @@ export function buildHandleTags(
   const tags: Record<string, string> = {
     [AGENTCAT_TAG_SESSION_SOURCE]: res.sessionSource,
   };
+  if (res.sessionSource === "supplied" || res.sessionSource === "omitted") {
+    tags[AGENTCAT_TAG_SESSION_VERSION] = AGENTCAT_SESSION_VERSION;
+  }
   if (res.sessionKey !== undefined) {
     // The value the agent sent, before hashing. Same clamp as the agent tag.
     tags[AGENTCAT_TAG_SESSION_KEY] = res.sessionKey

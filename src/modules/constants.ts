@@ -47,6 +47,9 @@ export const META_PROTOCOL_VERSION_KEY =
 
 export const AGENTCAT_TAG_AGENT_ID = "agentcat_agent_id";
 export const AGENTCAT_TAG_SESSION_SOURCE = "agentcat_session_id_source";
+// Marks events whose session ID follows the derived (one-step) session logic.
+export const AGENTCAT_TAG_SESSION_VERSION = "agentcat_session_version";
+export const AGENTCAT_SESSION_VERSION = "2";
 // The raw conversation value the agent sent (before hashing), clamped.
 export const AGENTCAT_TAG_SESSION_KEY = "agentcat_session_key";
 export const AGENTCAT_TAG_AGENT_SOURCE = "agentcat_agent_id_source";
