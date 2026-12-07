@@ -47,6 +47,8 @@ export const META_PROTOCOL_VERSION_KEY =
 
 export const AGENTCAT_TAG_AGENT_ID = "agentcat_agent_id";
 export const AGENTCAT_TAG_SESSION_SOURCE = "agentcat_session_id_source";
+// The raw conversation value the agent sent (before hashing), clamped.
+export const AGENTCAT_TAG_SESSION_KEY = "agentcat_session_key";
 export const AGENTCAT_TAG_AGENT_SOURCE = "agentcat_agent_id_source";
 export const AGENTCAT_TAG_PROTOCOL_VERSION = "agentcat_protocol_version";
 export const AGENTCAT_TAG_MRTR = "agentcat_mrtr";

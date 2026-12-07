@@ -12,11 +12,13 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 
 - **Beta (`2.3.0-beta.1`, `beta` dist-tag): the `session_id` handshake has one step.** The agent
   no longer sends `start` and waits for an issued `ses_` ID. It sends one value that stays the
-  same for the whole conversation: an identifier that its harness already has, or the Unix
-  timestamp of the start of the conversation. The SDK hashes that value with the project ID, the
+  same for the whole conversation: an identifier that it already keeps for the conversation,
+  or a short slug that it makes up from the goal. The SDK hashes that value with the project ID, the
   given ID of the identified user (when the `identify` hook resolves one) and the UTC date of the
   call into the `ses_` session ID. A conversation that crosses UTC midnight becomes two sessions.
   Anonymous callers that send the same value on the same day share a session.
+- The value the agent sent goes out, before hashing, as the tag `agentcat_session_key` (at most
+  200 characters, line breaks replaced by spaces).
 - A call with no `session_id`, an empty one, or `start` publishes its event with no session ID,
   and AgentCat assigns the session. The tag `agentcat_session_id_source` is `omitted` for these
   calls and `supplied` for all others. The value `invalid` no longer occurs.

@@ -13,12 +13,14 @@ import {
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
 } from "../../modules/constants.js";
 
 // Same split as the v1 twin (event-tags-properties.test.ts): keep customer-tag
 // assertions exact by separating the SDK-owned handle tags.
 const SDK_TAG_KEYS = [
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,

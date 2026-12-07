@@ -281,6 +281,29 @@ describe("buildHandleTags", () => {
     });
   });
 
+  it("stamps the raw conversation value as agentcat_session_key, clamped", () => {
+    const res: HandleResolution = {
+      sessionId: "",
+      sessionSource: "supplied",
+      hookMode: false,
+      sessionKey: "fix-login\nbug-" + "x".repeat(300),
+    };
+    const tags = buildHandleTags(res);
+    expect(tags.agentcat_session_key).toHaveLength(200);
+    expect(tags.agentcat_session_key.startsWith("fix-login bug-xxx")).toBe(
+      true,
+    );
+  });
+
+  it("omits agentcat_session_key when the agent sent no value", () => {
+    const res: HandleResolution = {
+      sessionId: "",
+      sessionSource: "omitted",
+      hookMode: false,
+    };
+    expect(buildHandleTags(res)).not.toHaveProperty("agentcat_session_key");
+  });
+
   it("omits agent and protocol keys when absent", () => {
     const res: HandleResolution = {
       sessionId: T,

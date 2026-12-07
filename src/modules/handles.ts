@@ -5,6 +5,7 @@ import {
   MCP_SESSION_KEY,
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
 } from "./constants.js";
@@ -202,6 +203,12 @@ export function buildHandleTags(
   const tags: Record<string, string> = {
     [AGENTCAT_TAG_SESSION_SOURCE]: res.sessionSource,
   };
+  if (res.sessionKey !== undefined) {
+    // The value the agent sent, before hashing. Same clamp as the agent tag.
+    tags[AGENTCAT_TAG_SESSION_KEY] = res.sessionKey
+      .replace(/[\r\n]/g, " ")
+      .slice(0, 200);
+  }
   if (res.agentId && res.agentSource) {
     // Tag channel contract: SDK tags bypass validateTags/redaction/truncation,
     // so the tag copy is clamped (200 chars, newlines -> space). The handle
