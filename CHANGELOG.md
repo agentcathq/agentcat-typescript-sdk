@@ -38,6 +38,15 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
 - `resolveSessionId` and `agent_id` do not change.
 
+### Added
+
+- Beta (`2.3.0-beta.4`): the `get_more_tools` tool has a top-level `title` ("Get More Tools") next
+  to its annotations.
+- Beta (`2.3.0-beta.4`): the `getMoreToolsSecuritySchemes` option sets `_meta.securitySchemes` on
+  `get_more_tools`, for clients such as ChatGPT that read the sign-in and OAuth scopes of each
+  tool. Without the option, the SDK copies the schemes when all of your tools declare the same
+  ones.
+
 ## [2.2.1] - 2026-11-26
 
 ### Security

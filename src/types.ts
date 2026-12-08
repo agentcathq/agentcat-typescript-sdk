@@ -1,5 +1,22 @@
+/**
+ * One entry of a tool's `_meta.securitySchemes`: the sign-in a client needs
+ * before it calls the tool. `noauth` needs none; `oauth2` needs a token with
+ * the listed scopes.
+ */
+export type ToolSecurityScheme =
+  { type: "noauth" } | { type: "oauth2"; scopes?: string[] };
+
 export interface AgentCatOptions {
   enableReportMissing?: boolean;
+  /**
+   * The `_meta.securitySchemes` of the `get_more_tools` tool. Set it when your
+   * tools declare security schemes: use the schemes of your least privileged
+   * tool, for example `[{ type: "oauth2", scopes: ["read"] }]`, or
+   * `[{ type: "noauth" }]` when the tool needs no sign-in. When you leave it
+   * out and all of your tools declare the same schemes, AgentCat copies them.
+   * Otherwise the tool declares none.
+   */
+  getMoreToolsSecuritySchemes?: ToolSecurityScheme[];
   enableTracing?: boolean;
   enableToolCallContext?: boolean;
   customContextDescription?: string;

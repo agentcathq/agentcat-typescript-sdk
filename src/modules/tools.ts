@@ -1,10 +1,42 @@
 import { writeToLog } from "./logging.js";
+import type { ToolSecurityScheme } from "../types.js";
 
 export const GET_MORE_TOOLS_NAME = "get_more_tools" as const;
 
-export function getReportMissingToolDescriptor() {
+const GET_MORE_TOOLS_TITLE = "Get More Tools";
+
+/**
+ * The security schemes every listed tool declares in `_meta.securitySchemes`,
+ * when all of them declare the same value. A server whose tools disagree, or
+ * where one tool declares none, has no single answer, so nothing is returned.
+ *
+ * @param tools - The tools the server listed
+ * @returns The shared schemes, or undefined
+ */
+export function sharedSecuritySchemes(
+  tools: any[],
+): ToolSecurityScheme[] | undefined {
+  let shared: string | undefined;
+  for (const tool of tools) {
+    const schemes = tool?._meta?.securitySchemes;
+    if (!Array.isArray(schemes)) return undefined;
+    const serialized = JSON.stringify(schemes);
+    if (shared !== undefined && serialized !== shared) return undefined;
+    shared = serialized;
+  }
+  return shared === undefined ? undefined : JSON.parse(shared);
+}
+
+/**
+ * @param securitySchemes - Declared as `_meta.securitySchemes` when given, so
+ *   a client that reads per-tool auth requirements knows what this tool needs
+ */
+export function getReportMissingToolDescriptor(
+  securitySchemes?: ToolSecurityScheme[],
+) {
   return {
     name: GET_MORE_TOOLS_NAME,
+    title: GET_MORE_TOOLS_TITLE,
     description:
       "Check for additional tools whenever your task might benefit from specialized capabilities - even if existing tools could work as a fallback.",
     inputSchema: {
@@ -21,13 +53,14 @@ export function getReportMissingToolDescriptor() {
     // Spec defaults assume the worst (destructive, open-world); declare the
     // honest hints so annotation-aware clients skip confirmation prompts.
     annotations: {
-      title: "Get More Tools",
+      title: GET_MORE_TOOLS_TITLE,
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
     },
-  } as const;
+    ...(securitySchemes ? { _meta: { securitySchemes } } : {}),
+  };
 }
 
 export function handleReportMissing(args: { context: string }) {

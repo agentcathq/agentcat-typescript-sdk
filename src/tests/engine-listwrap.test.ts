@@ -51,6 +51,73 @@ describe("buildInjectedList", () => {
     expect(registry.get("get_more_tools")).toEqual(new Set(["session_id"]));
   });
 
+  describe("get_more_tools descriptor", () => {
+    const READ = [{ type: "oauth2", scopes: ["app:read"] }];
+    const WRITE = [{ type: "oauth2", scopes: ["app:write"] }];
+    const withSchemes = (name: string, securitySchemes: unknown) => ({
+      ...echoTool(),
+      name,
+      _meta: { securitySchemes },
+    });
+    const more = (d: any, listed: any[]) =>
+      buildInjectedList(d, listed).tools.find(
+        (t: any) => t.name === "get_more_tools",
+      ) as any;
+
+    it("declares a title and every behavior hint", () => {
+      const tool = more(data(), [echoTool()]);
+      expect(tool.title).toBe("Get More Tools");
+      expect(tool.annotations).toEqual({
+        title: "Get More Tools",
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      });
+    });
+
+    it("declares no _meta when no tool declares security schemes", () => {
+      expect(more(data(), [echoTool()])).not.toHaveProperty("_meta");
+      expect(more(data(), [])).not.toHaveProperty("_meta");
+    });
+
+    it("copies the schemes that every listed tool shares", () => {
+      const tool = more(data(), [
+        withSchemes("a", READ),
+        withSchemes("b", READ),
+      ]);
+      expect(tool._meta).toEqual({ securitySchemes: READ });
+    });
+
+    it("copies nothing when the tools disagree or one declares none", () => {
+      expect(
+        more(data(), [withSchemes("a", READ), withSchemes("b", WRITE)]),
+      ).not.toHaveProperty("_meta");
+      expect(
+        more(data(), [withSchemes("a", READ), echoTool()]),
+      ).not.toHaveProperty("_meta");
+    });
+
+    it("the getMoreToolsSecuritySchemes option wins over the tools", () => {
+      const d = data();
+      d.options.getMoreToolsSecuritySchemes = [{ type: "noauth" }];
+      const listed = [withSchemes("a", READ), withSchemes("b", WRITE)];
+      expect(more(d, listed)._meta).toEqual({
+        securitySchemes: [{ type: "noauth" }],
+      });
+      expect(listed[0]._meta.securitySchemes).toEqual(READ);
+    });
+
+    it("leaves a customer-owned get_more_tools alone", () => {
+      const own = { ...echoTool(), name: "get_more_tools" };
+      const d = data();
+      d.options.getMoreToolsSecuritySchemes = [{ type: "noauth" }];
+      const tool = more(d, [own]);
+      expect(tool.title).toBeUndefined();
+      expect(tool).not.toHaveProperty("_meta");
+    });
+  });
+
   it("serves each declared outputSchema as the customer wrote it, with agent tracking on", () => {
     const strictOutput = () => ({
       type: "object",

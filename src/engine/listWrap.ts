@@ -6,6 +6,7 @@ import { addHandleParametersToTools } from "../modules/handle-injection.js";
 import {
   GET_MORE_TOOLS_NAME,
   getReportMissingToolDescriptor,
+  sharedSecuritySchemes,
 } from "../modules/tools.js";
 import {
   InjectedParamsRegistry,
@@ -42,8 +43,14 @@ export function buildInjectedList(
     const alreadyPresent = result.some(
       (t: any) => t?.name === GET_MORE_TOOLS_NAME,
     );
-    if (!alreadyPresent) result.push(getReportMissingToolDescriptor());
-    else recordCustomerOwnedReportMissing(data);
+    if (!alreadyPresent) {
+      result.push(
+        getReportMissingToolDescriptor(
+          data.options.getMoreToolsSecuritySchemes ??
+            sharedSecuritySchemes(tools),
+        ),
+      );
+    } else recordCustomerOwnedReportMissing(data);
   }
 
   // Order matters: handles first, then context ->
