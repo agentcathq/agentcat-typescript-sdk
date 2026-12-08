@@ -25,9 +25,17 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 - A call with no `session_id`, an empty one, or `start` publishes its event with no session ID,
   and AgentCat assigns the session. The tag `agentcat_session_id_source` is `omitted` for these
   calls and `supplied` for all others. The value `invalid` no longer occurs.
-- The SDK no longer adds the `[session_id issued …]` text block to tool results. `mcp_session`
-  in `structuredContent` and in the listed `outputSchema` has only `agent_id`, and exists only
-  with `enableAgentTracking: true`. The injected `session_id` property has no `pattern`.
+- The SDK no longer adds the `[session_id issued …]` text block to tool results. The injected
+  `session_id` property has no `pattern`.
+- Beta (`2.3.0-beta.3`): the SDK adds nothing to tool results and does not change a tool's
+  `outputSchema`. The `mcp_session` field, which echoed the `agent_id` of the agent in
+  `structuredContent`, is gone. `agent_id` still goes out on events as a tag.
+- Beta (`2.3.0-beta.3`): when the `resolveSessionId` hook returns nothing, throws or times out,
+  the event has no session ID and the tag `agentcat_session_id_source` is `omitted`. AgentCat
+  assigns the session. The SDK no longer creates a random session ID, and the value `minted`
+  no longer occurs.
+- Beta (`2.3.0-beta.3`): the injected `session_id` property has `minLength: 8`. A client that
+  validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
 - `resolveSessionId` and `agent_id` do not change.
 
 ## [2.2.1] - 2026-11-26

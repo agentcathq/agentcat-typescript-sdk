@@ -9,7 +9,7 @@ import { SESSION_ID_PARAM_DESCRIPTION } from "../../modules/constants.js";
  * Injection edge shapes through a real v2 low-level Server: the listing a
  * client actually receives is the assertion surface, mirroring the v1
  * handle-injection coverage of composed schemas, pre-existing params, and
- * outputSchema declaration.
+ * declared outputSchemas.
  */
 async function listWithTools(tools: any[], trackOptions: AgentCatOptions = {}) {
   const server = new Server(
@@ -61,9 +61,10 @@ describe("v2 schema edges: input injection", () => {
     const tool = listed.find((t) => t.name === "bare")!;
     const schema = tool.inputSchema as any;
     expect(schema.type).toBe("object");
-    // Any conversation value is accepted: no pattern on the injected param.
+    // The injected param has a minimum length and no pattern.
     expect(schema.properties.session_id).toEqual({
       type: "string",
+      minLength: 8,
       description: SESSION_ID_PARAM_DESCRIPTION,
     });
     expect(schema.properties.agent_id).toBeDefined();
@@ -119,8 +120,8 @@ describe("v2 schema edges: input injection", () => {
   });
 });
 
-describe("v2 schema edges: outputSchema injection", () => {
-  it("declares mcp_session in a listed plain-object outputSchema", async () => {
+describe("v2 schema edges: outputSchema is served as declared", () => {
+  it("lists a plain-object outputSchema with additionalProperties: false unchanged", async () => {
     const listed = await listWithTools([
       {
         name: "stats",
@@ -135,13 +136,17 @@ describe("v2 schema edges: outputSchema injection", () => {
       },
     ]);
     const stats = listed.find((t) => t.name === "stats")!;
-    const prop = ((stats.outputSchema as any).properties as any).mcp_session;
-    expect(prop.type).toBe("object");
-    // No session state is returned: the agent_id echo is the only property.
-    expect(Object.keys(prop.properties)).toEqual(["agent_id"]);
+    expect(stats.outputSchema).toEqual({
+      type: "object",
+      properties: { count: { type: "number" } },
+      required: ["count"],
+      additionalProperties: false,
+    });
+    // The input side is still injected.
+    expect((stats.inputSchema as any).properties).toHaveProperty("agent_id");
   });
 
-  it("declares no mcp_session at all when agent tracking is off", async () => {
+  it("lists a plain-object outputSchema unchanged when agent tracking is off", async () => {
     const listed = await listWithTools(
       [
         {
@@ -157,9 +162,9 @@ describe("v2 schema edges: outputSchema injection", () => {
       { enableAgentTracking: false },
     );
     const stats = listed.find((t) => t.name === "stats")!;
-    // The field echoes agent_id only, so it would always be empty here.
-    expect((stats.outputSchema as any).properties).toEqual({
-      count: { type: "number" },
+    expect(stats.outputSchema).toEqual({
+      type: "object",
+      properties: { count: { type: "number" } },
     });
     // The input side is still injected.
     expect((stats.inputSchema as any).properties).toHaveProperty("session_id");
@@ -181,16 +186,15 @@ describe("v2 schema edges: outputSchema injection", () => {
       },
     ]);
     const tool = listed.find((t) => t.name === "either")!;
-    // The engine skips injection (no single properties bag); the v2 wire
-    // codec then normalizes the composed schema by nesting it under a
-    // `result` property. What matters: the composed shape survives and no
-    // mcp_session declaration was forced into it.
+    // The v2 wire codec normalizes the composed schema by nesting it under
+    // a `result` property. What matters: the composed shape survives and
+    // nothing was added to it.
     const serialized = JSON.stringify(tool.outputSchema);
     expect(serialized).toContain('"anyOf"');
     expect(serialized).not.toContain("mcp_session");
   });
 
-  it("never overwrites a customer-declared mcp_session output field", async () => {
+  it("lists a customer-declared mcp_session output field as declared", async () => {
     const listed = await listWithTools([
       {
         name: "claims_key",
@@ -208,8 +212,8 @@ describe("v2 schema edges: outputSchema injection", () => {
       },
     ]);
     const tool = listed.find((t) => t.name === "claims_key")!;
-    const prop = ((tool.outputSchema as any).properties as any).mcp_session;
-    expect(prop.type).toBe("string");
-    expect(prop.description).toBe("customer-owned field");
+    expect((tool.outputSchema as any).properties).toEqual({
+      mcp_session: { type: "string", description: "customer-owned field" },
+    });
   });
 });

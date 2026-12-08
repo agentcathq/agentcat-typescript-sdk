@@ -57,6 +57,11 @@ const rawArgsOf = (event: any): Record<string, unknown> =>
 
 const AGENT = "opus-4.80-1m|claude-code|k3n9x";
 
+/** The `structured` tool's outputSchema properties as the toolkit declares them. */
+const STRUCTURED_OUTPUT_PROPERTIES = {
+  echoed: { type: "string", description: "The echoed message" },
+};
+
 /**
  * The session a prompted-mode event must carry: the hash of the value the
  * agent sent, the project, the identified actor (when there is one) and the
@@ -89,6 +94,7 @@ const scenarios: Scenario[] = [
       expect(echo.inputSchema.required).toContain("session_id");
       expect(echo.inputSchema.properties.session_id).toEqual({
         type: "string",
+        minLength: 8,
         description: SESSION_ID_PARAM_DESCRIPTION,
       });
 
@@ -289,15 +295,15 @@ const scenarios: Scenario[] = [
       expect(gmt.inputSchema.properties.agent_id).toBeDefined();
       expect(gmt.inputSchema.required).toContain("agent_id");
       expect(gmt.inputSchema.required).toContain("session_id");
-      // The injected outputSchema field echoes agent_id and nothing else.
-      expect(
-        Object.keys(structured.outputSchema.properties.mcp_session.properties),
-      ).toEqual(["agent_id"]);
+      // The output side is the customer's alone.
+      expect(structured.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
 
       // structured declares an outputSchema, and the client validates the
-      // result against the injected declaration it just listed. agent_id is
-      // omitted and session_id is the sentinel of the earlier handshake
-      // (counted as omitted): there is nothing to echo and nothing to issue.
+      // result against the declaration it just listed. agent_id is omitted
+      // and session_id is the sentinel of the earlier handshake (counted as
+      // omitted).
       const result = await client.callTool({
         name: "structured",
         arguments: { msg: "hi", context: "agent omitted", session_id: "start" },
@@ -343,8 +349,8 @@ const scenarios: Scenario[] = [
       });
       expectUntouched(second, "two");
 
-      // Call 3 on the structured tool: the agent_id echo — and only that —
-      // leads structuredContent. The session value is never echoed.
+      // Call 3 on the structured tool: structuredContent is the customer's
+      // alone. Neither agent_id nor the session value is returned.
       const third = await client.callTool({
         name: "structured",
         arguments: {
@@ -355,11 +361,7 @@ const scenarios: Scenario[] = [
         },
       });
       expectUntouched(third, "three");
-      expect(third.structuredContent).toEqual({
-        mcp_session: { agent_id: AGENT },
-        echoed: "three",
-      });
-      expect(Object.keys(third.structuredContent)[0]).toBe("mcp_session");
+      expect(third.structuredContent).toEqual({ echoed: "three" });
 
       const events = await waitForEvents(capture, 3);
       expect(events).toHaveLength(3);
@@ -377,8 +379,9 @@ const scenarios: Scenario[] = [
           [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
         });
       }
-      // The mirror is wire-only: the published response never carries it.
-      expect(JSON.stringify(events[2].response)).not.toContain("mcp_session");
+      expect((events[2].response as any).structuredContent).toEqual({
+        echoed: "three",
+      });
     },
   },
 
@@ -475,20 +478,18 @@ const scenarios: Scenario[] = [
         name: "echo",
         arguments: { msg: "two", context: "hook null" },
       });
-      // The agent can never learn a silently minted id — nothing is prompted.
       expect(mintBackOf(first)).toBeUndefined();
       expect(mintBackOf(second)).toBeUndefined();
 
       const events = await waitForEvents(capture, 2);
       expect(events).toHaveLength(2);
       for (const event of events) {
-        expect(event.sessionId).toMatch(/^ses_/);
+        expect(event.sessionId).toBeFalsy();
         expect(event.tags).toMatchObject({
-          [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+          [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
         });
+        expect(event.tags).not.toHaveProperty("agentcat_session_version");
       }
-      // One single-event task per null return — never a shared session.
-      expect(events[0].sessionId).not.toBe(events[1].sessionId);
     },
   },
 
@@ -552,59 +553,61 @@ const scenarios: Scenario[] = [
 
   // ── 14 ───────────────────────────────────────────────────────────────────
   {
-    ...scenarioConfig("structured-mirror-agent-echo"),
+    ...scenarioConfig("structured-untouched-agent-tracking"),
     script: async ({ client, capture }) => {
       const { tools } = await client.listTools();
-      // The injected outputSchema declares the mirror field the client will
-      // validate against: the agent_id echo only.
+      // The listed outputSchema is the customer's declaration: the SDK adds
+      // no property to it.
       const listed = tools.find((t: any) => t.name === "structured")!;
-      expect(
-        Object.keys(listed.outputSchema.properties.mcp_session.properties),
-      ).toEqual(["agent_id"]);
+      expect(listed.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
+      expect(JSON.stringify(listed.outputSchema)).not.toContain("mcp_session");
+      expect(listed.inputSchema.properties.agent_id).toBeDefined();
 
       // listTools above cached the outputSchema client-side, so this result
-      // was validated against the injected declaration on the way in —
+      // was validated against the customer's declaration on the way in —
       // "passes declared outputSchema" is proven by the call not throwing.
       const result = await client.callTool({
         name: "structured",
         arguments: {
-          msg: "mirrored",
-          context: "structured mirror",
-          session_id: "conv-mirror",
+          msg: "tracked",
+          context: "structured, agent tracking",
+          session_id: "conv-tracked",
           agent_id: AGENT,
         },
       });
-      expectUntouched(result, "mirrored");
-      expect(result.structuredContent).toEqual({
-        mcp_session: { agent_id: AGENT },
-        echoed: "mirrored",
-      });
-      // The mirror leads structuredContent so it survives truncation.
-      expect(Object.keys(result.structuredContent)[0]).toBe("mcp_session");
+      expectUntouched(result, "tracked");
+      expect(result.structuredContent).toEqual({ echoed: "tracked" });
 
       const [event] = await waitForEvents(capture, 1);
-      expect(event.sessionId).toBe(derived(event, "conv-mirror"));
-      // The mirror is wire-only: the published response never carries it.
-      expect(JSON.stringify(event.response)).not.toContain("mcp_session");
+      expect(event.sessionId).toBe(derived(event, "conv-tracked"));
+      expect(event.tags).toMatchObject({
+        [AGENTCAT_TAG_AGENT_ID]: AGENT,
+        [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
+      });
+      expect((event.response as any).structuredContent).toEqual({
+        echoed: "tracked",
+      });
       expect(JSON.stringify(event.response)).not.toContain("[session_id");
     },
   },
 
-  // ── 14b ── agent tracking off: no mcp_session declared, none mirrored
+  // ── 14b ── agent tracking off: outputSchema and structuredContent untouched
   {
-    ...scenarioConfig("structured-no-mirror-default"),
+    ...scenarioConfig("structured-untouched-default"),
     script: async ({ client, capture }) => {
       const { tools } = await client.listTools();
       const listed = tools.find((t: any) => t.name === "structured")!;
-      // The field echoes agent_id only, so without agent tracking it is not
-      // declared at all: the customer's outputSchema is untouched.
-      expect(Object.keys(listed.outputSchema.properties)).toEqual(["echoed"]);
+      expect(listed.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
 
       const result = await client.callTool({
         name: "structured",
         arguments: {
           msg: "plain",
-          context: "structured, no mirror",
+          context: "structured, defaults",
           session_id: "conv-plain",
           agent_id: AGENT,
         },

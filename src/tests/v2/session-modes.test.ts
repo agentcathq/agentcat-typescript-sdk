@@ -158,7 +158,7 @@ describe("v2 session modes: resolveSessionId hook", () => {
     await client.close();
   });
 
-  it("mints silently on hook null: fresh ses_ per call, minted source, no mint-back", async () => {
+  it("hook null: each call publishes sessionless, tagged omitted, nothing prepended", async () => {
     const { client } = await setupHighLevel({
       resolveSessionId: () => null,
     });
@@ -170,22 +170,20 @@ describe("v2 session modes: resolveSessionId hook", () => {
       name: "echo",
       arguments: { msg: "two", context: "hook null" },
     });
-    // The agent can never learn a silently minted id, so nothing is prompted.
     expect(mintBackOf(first)).toBeUndefined();
     expect(mintBackOf(second)).toBeUndefined();
 
-    // Hook-mode minting is finalized in the background pipeline.
+    // The hook value is settled in the background pipeline.
     await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(2);
     for (const event of events) {
-      expect(event.sessionId).toMatch(/^ses_/);
+      expect(event.sessionId).toBeFalsy();
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
+      expect(event.tags).not.toHaveProperty("agentcat_session_version");
     }
-    // One single-event task per null return — never a shared session.
-    expect(events[0].sessionId).not.toBe(events[1].sessionId);
     await client.close();
   });
 });

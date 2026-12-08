@@ -58,6 +58,10 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     expect((gmt.inputSchema as any).properties).toHaveProperty("agent_id");
     expect((gmt.inputSchema as any).required).toContain("agent_id");
     expect((gmt.inputSchema as any).required).toContain("session_id");
+    // The output side is the customer's alone.
+    expect(Object.keys((echo.outputSchema as any).properties)).toEqual([
+      "echoed",
+    ]);
     await client.close();
   });
 
@@ -69,8 +73,7 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     });
     expect(mintBackOf(result)).toBeUndefined();
     expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
-    // No agent_id was sent, so there is nothing to echo: the structured
-    // content is the customer's alone.
+    // The structured content is the customer's alone.
     expect(result.structuredContent).toEqual({ echoed: "hi" });
 
     await capture.flush();
@@ -84,7 +87,7 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
     await client.close();
   });
 
-  it("echoes a self-chosen agent_id verbatim with source tag supplied", async () => {
+  it("tags a self-chosen agent_id verbatim with source supplied and returns the customer's structuredContent alone", async () => {
     const { client } = await setupHighLevel({ enableAgentTracking: true });
     const result: any = await client.callTool({
       name: "echo",
@@ -96,11 +99,8 @@ describe("v2 agent tracking: enableAgentTracking true", () => {
       },
     });
     expect(mintBackOf(result)).toBeUndefined();
-    // The mirror carries the agent_id echo only: no session_id, no status.
-    expect(result.structuredContent.mcp_session).toEqual({
-      agent_id: "opus-4.80-1m|claude-code|k3n9x",
-    });
-    expect(Object.keys(result.structuredContent)[0]).toBe("mcp_session");
+    expect(result.content).toEqual([{ type: "text", text: "echo: hi" }]);
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
 
     await capture.flush();
     const [event] = capture.getEvents();
@@ -145,12 +145,11 @@ describe("v2 agent tracking: OFF by default", () => {
     await capture.stop();
   });
 
-  it("injects no agent_id param, tags nothing, declares and mirrors no mcp_session", async () => {
+  it("injects no agent_id param, tags nothing, adds nothing to outputSchema or the result", async () => {
     const { client } = await setupHighLevel();
     const { tools } = await client.listTools();
     for (const t of tools) {
       expect((t.inputSchema as any).properties).not.toHaveProperty("agent_id");
-      // mcp_session echoes agent_id only, so it is not declared at all here.
       expect(JSON.stringify(t.outputSchema ?? {})).not.toContain("mcp_session");
     }
     const result: any = await client.callTool({

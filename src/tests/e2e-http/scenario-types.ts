@@ -85,10 +85,10 @@ export const SCENARIO_CONFIGS: readonly ScenarioConfig[] = [
   { name: "task-hook-null", options: { resolveSessionId: () => null } },
   { name: "task-supplied-continuity", options: {} },
   {
-    name: "structured-mirror-agent-echo",
+    name: "structured-untouched-agent-tracking",
     options: { enableAgentTracking: true },
   },
-  { name: "structured-no-mirror-default", options: {} },
+  { name: "structured-untouched-default", options: {} },
   {
     name: "derived-session-identified",
     options: { identify: async () => ({ userId: IDENTITY_USER_ID }) },

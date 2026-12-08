@@ -2,7 +2,6 @@ import { createHash } from "crypto";
 import KSUID from "../thirdparty/ksuid/index.js";
 import {
   SESSION_START_SENTINEL,
-  MCP_SESSION_KEY,
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_SESSION_SOURCE,
   AGENTCAT_TAG_SESSION_KEY,
@@ -16,10 +15,6 @@ import { writeToLog } from "./logging.js";
 
 export const SESSION_ID_PARAM = "session_id";
 export const AGENT_ID_PARAM = "agent_id";
-
-export function newSessionId(): string {
-  return KSUID.withPrefix("ses").randomSync();
-}
 
 /**
  * Deterministically derives a Session ID from a customer-supplied identifier.
@@ -116,21 +111,10 @@ export function extractConversationValue(args: unknown): string | undefined {
   return extractHandle(args, SESSION_ID_PARAM);
 }
 
-/**
- * True only for a session ID this SDK issued. Both issuing paths —
- * newSessionId() and deriveSessionId() — satisfy this by construction, so a
- * value that fails was invented by the agent or belongs to someone else.
- */
-export function isValidSessionId(value: string): boolean {
-  return /^ses_[0-9A-Za-z]{27}$/.test(value);
-}
-
-export type SessionSource =
-  "hook" | "supplied" | "omitted" | "minted" | "foreign";
+export type SessionSource = "hook" | "supplied" | "omitted" | "foreign";
 export type AgentSource = "supplied";
 
 export interface HandleResolution {
-  sessionId: string;
   sessionSource: SessionSource;
   /**
    * The conversation value the agent sent as session_id (prompted mode only).
@@ -142,52 +126,6 @@ export interface HandleResolution {
   hookMode: boolean;
   agentId?: string;
   agentSource?: AgentSource;
-}
-
-export interface StructuredMintBack {
-  agent_id?: string;
-}
-
-/**
- * Builds the structured field mirrored into structuredContent: the agent_id
- * echo, present whenever the agent supplied one, so an agent can re-read its
- * own agent_id mid-conversation. The session id is never returned: it is
- * derived from the value the agent already holds. Returns null when there is
- * nothing to echo.
- *
- * @param res - The resolved handles for this call
- * @returns The structured payload, or null
- */
-export function buildStructuredMintBack(
-  res: HandleResolution,
-): StructuredMintBack | null {
-  // The session id is derived from the value the agent already holds, so the
-  // server has no session state to hand back: only agent_id is echoed.
-  if (!res.agentId) return null;
-  return { [AGENT_ID_PARAM]: res.agentId };
-}
-
-/**
- * Mirrors the structured mint-back into result.structuredContent as its FIRST
- * key, so the handle state survives client-side truncation of long results.
- * Requires a plain-object structuredContent to extend; an already-present key
- * is customer data and always wins. Never mutates the input.
- *
- * @param result - The tool result to mirror into
- * @param mint - The structured mint-back payload
- * @returns A shallow copy carrying the field, or the input untouched
- */
-export function mirrorStructuredMintBack(
-  result: any,
-  mint: StructuredMintBack,
-): any {
-  const sc = result?.structuredContent;
-  if (!sc || typeof sc !== "object" || Array.isArray(sc)) return result;
-  if (MCP_SESSION_KEY in sc) return result;
-  return {
-    ...result,
-    structuredContent: { [MCP_SESSION_KEY]: mint, ...sc },
-  };
 }
 
 /**
@@ -232,9 +170,7 @@ export function buildHandleTags(
  * server, so concurrent requests cannot clobber each other.
  *
  * @param options - The AgentCat options; resolveSessionId selects hook mode
- * @param projectId - Optional AgentCat project ID, used when deriving in hook mode
  * @param request - The MCP request whose arguments may carry supplied handles
- * @param extra - Optional MCP request handler extra, forwarded to the hook
  * @param sessionParamIsOurs - False when the tool declares its own session_id
  *   param (AgentCat never injected one), so nothing in the arguments is ours
  *   to read. Defaults to true.
@@ -242,41 +178,31 @@ export function buildHandleTags(
  */
 export function resolveHandles(
   options: AgentCatOptions,
-  projectId: string | undefined,
   request: any,
-  extra?: CompatibleRequestHandlerExtra,
   sessionParamIsOurs: boolean = true,
 ): HandleResolution {
-  void projectId; // derivation moved to sessionFromHookValue (background)
-  void extra;
   const args = request?.params?.arguments;
   const hookMode = typeof options.resolveSessionId === "function";
 
-  let sessionId: string;
   let sessionSource: SessionSource;
   let sessionKey: string | undefined;
 
   if (hookMode) {
     // Provisional: the customer hook is fired by the caller and awaited only
-    // in the background event pipeline (sessionFromHookValue finalizes the
-    // id and source there). Nothing on the request path returns session
-    // state to the agent, so the provisional sessionId/sessionSource are
-    // wire-invisible.
-    sessionId = "";
+    // in the background event pipeline, where sessionFromHookValue sets the
+    // id and the final source.
     sessionSource = "hook";
   } else if (!sessionParamIsOurs) {
     // The tool declares its own session_id. AgentCat never injected one here,
     // so nothing in the arguments is ours to read. Sessionless until the
     // customer adopts resolveSessionId.
-    sessionId = "";
     sessionSource = "foreign";
   } else {
     // The start sentinel is checked only here, on the path where the
     // session param is ours. A foreign customer-owned
     // value is never interpreted as a sentinel.
-    // Provisional, as in hook mode: the final id is a hash that includes the
-    // actor, and the identify hook settles only in the background pipeline.
-    sessionId = "";
+    // The id is a hash that includes the actor, and the identify hook settles
+    // only in the background pipeline, so it is derived there.
     const supplied = extractConversationValue(args);
     if (supplied && supplied.toLowerCase() !== SESSION_START_SENTINEL) {
       // Any value is a conversation value: it is hashed, never adopted, so
@@ -292,7 +218,6 @@ export function resolveHandles(
   }
 
   const resolution: HandleResolution = {
-    sessionId,
     sessionSource,
     hookMode,
   };
@@ -345,8 +270,8 @@ export function invokeSessionHook(
 /**
  * Finalizes a hook-mode session from the hook's raw value: a non-empty string
  * derives the deterministic session id; null (hook failure, timeout, or a
- * deliberate null return) mints silently — no parameter exists in hook mode,
- * so the agent can never learn a minted ID. One single-event task per null.
+ * deliberate null return) leaves the event without a session id, and the
+ * backend assigns the session.
  *
  * @param hookValue - The settled resolveSessionId value
  * @param projectId - Optional AgentCat project ID, salt for derivation
@@ -355,12 +280,12 @@ export function invokeSessionHook(
 export function sessionFromHookValue(
   hookValue: string | null,
   projectId?: string,
-): { sessionId: string; sessionSource: "hook" | "minted" } {
+): { sessionId: string; sessionSource: "hook" | "omitted" } {
   if (typeof hookValue === "string" && hookValue.trim().length > 0) {
     return {
       sessionId: deriveSessionId(hookValue.trim(), projectId),
       sessionSource: "hook",
     };
   }
-  return { sessionId: newSessionId(), sessionSource: "minted" };
+  return { sessionId: "", sessionSource: "omitted" };
 }

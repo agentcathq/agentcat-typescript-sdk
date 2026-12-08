@@ -210,9 +210,10 @@ describe("low-level server: explicit handles", () => {
       "context",
     ]);
     // Any conversation value is accepted: a string with the new description
-    // and no pattern.
+    // a minimum length, and no pattern.
     expect((echo.inputSchema.properties as any).session_id).toEqual({
       type: "string",
+      minLength: 8,
       description: SESSION_ID_PARAM_DESCRIPTION,
     });
     const gmt = tools.find((t) => t.name === "get_more_tools")!;
@@ -659,7 +660,7 @@ describe("low-level server: explicit handles", () => {
     await cleanup();
   });
 
-  it("declares mcp_session in a listed plain-object outputSchema", async () => {
+  it("serves a declared outputSchema and structuredContent as the customer wrote them, with agent_id supplied", async () => {
     const server = new Server(
       { name: "low-level structured server", version: "1.0" },
       { capabilities: { tools: {} } },
@@ -695,10 +696,27 @@ describe("low-level server: explicit handles", () => {
 
     const { tools } = await client.listTools();
     const stats = tools.find((t) => t.name === "stats")!;
-    const prop = (stats.outputSchema!.properties as any).mcp_session;
-    expect(prop.type).toBe("object");
-    // No session state is returned: the agent_id echo is the only property.
-    expect(Object.keys(prop.properties)).toEqual(["agent_id"]);
+    expect(stats.outputSchema).toEqual({
+      type: "object",
+      properties: { count: { type: "number" } },
+      required: ["count"],
+      additionalProperties: false,
+    });
+    expect(stats.inputSchema.properties).toHaveProperty("agent_id");
+
+    // The client validates the result against the listed outputSchema.
+    const result: any = await client.callTool({
+      name: "stats",
+      arguments: { session_id: "conv-1", agent_id: AGENT },
+    });
+    expect(result.structuredContent).toEqual({ count: 42 });
+    expect(result.content).toEqual([{ type: "text", text: "42" }]);
+    await capture.flush();
+    const event = capture.findEventByType("mcp:tools/call")!;
+    expect(event.tags).toMatchObject({
+      agentcat_agent_id: AGENT,
+      agentcat_agent_id_source: "supplied",
+    });
 
     await clientTransport.close?.();
     await serverTransport.close?.();

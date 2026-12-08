@@ -61,7 +61,7 @@ AgentCat works as a lightweight middleware inside your MCP server. When you call
 - **`context`** — a parameter asking the agent to explain, in one sentence, why it is making this call. This is where intent data comes from.
 - **`get_more_tools`** — an additional tool, prompt-engineered so that agents readily report the features and tools they looked for but couldn't find — surfacing your missing functionality directly from real usage.
 
-Injected parameters are stripped from arguments before your tool handler runs, so your code never sees them. For tools that declare an output schema, issued IDs are also mirrored into `structuredContent` (as `_mcp_instructions`), so clients that only read structured results still receive them.
+Injected parameters are stripped from arguments before your tool handler runs, so your code never sees them. AgentCat adds nothing to your tool results and does not change your output schemas.
 
 ## Getting Started
 

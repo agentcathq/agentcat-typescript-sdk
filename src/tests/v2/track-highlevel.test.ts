@@ -19,7 +19,7 @@ describe("track() on v2 McpServer", () => {
     await capture.stop();
   });
 
-  it("injects params + get_more_tools into tools/list; outputSchema stays the customer's without agent tracking", async () => {
+  it("injects params + get_more_tools into tools/list; outputSchema stays the customer's", async () => {
     const mcp = new McpServer(
       { name: "v2-high", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -46,41 +46,48 @@ describe("track() on v2 McpServer", () => {
     const echo = tools.find((t) => t.name === "echo")!;
     expect((echo.inputSchema as any).properties.session_id).toBeDefined();
     expect((echo.inputSchema as any).properties.context).toBeDefined();
-    // mcp_session echoes agent_id only: undeclared while agent tracking is off.
-    expect((echo.outputSchema as any).properties.mcp_session).toBeUndefined();
     expect(Object.keys((echo.outputSchema as any).properties)).toEqual([
       "echoed",
     ]);
     await client.close();
   });
 
-  it("with agent tracking, tools/list declares mcp_session { agent_id } and the call mirrors it", async () => {
-    const mcp = new McpServer(
-      { name: "v2-high", version: "1.0.0" },
-      { capabilities: { tools: {} } },
-    );
-    mcp.registerTool(
-      "echo",
-      {
-        description: "Echo",
-        inputSchema: z.object({ msg: z.string() }),
-        outputSchema: z.object({ echoed: z.string() }),
-      },
-      async (args: { msg: string }) => ({
-        content: [{ type: "text" as const, text: args.msg }],
-        structuredContent: { echoed: args.msg },
-      }),
-    );
+  it("with agent tracking, tools/list serves the same outputSchema as an untracked server and the call returns the customer's structuredContent alone", async () => {
+    const build = () => {
+      const built = new McpServer(
+        { name: "v2-high", version: "1.0.0" },
+        { capabilities: { tools: {} } },
+      );
+      built.registerTool(
+        "echo",
+        {
+          description: "Echo",
+          inputSchema: z.object({ msg: z.string() }),
+          outputSchema: z.object({ echoed: z.string() }),
+        },
+        async (args: { msg: string }) => ({
+          content: [{ type: "text" as const, text: args.msg }],
+          structuredContent: { echoed: args.msg },
+        }),
+      );
+      return built;
+    };
+    const untrackedClient = await connectClient(build());
+    const declared = (await untrackedClient.listTools()).tools.find(
+      (t) => t.name === "echo",
+    )!.outputSchema;
+    await untrackedClient.close();
+
+    const mcp = build();
     agentcat.track(mcp, "proj_test", { enableAgentTracking: true });
     const client = await connectClient(mcp);
 
     const { tools } = await client.listTools();
     const echo = tools.find((t) => t.name === "echo")!;
-    expect(
-      Object.keys((echo.outputSchema as any).properties.mcp_session.properties),
-    ).toEqual(["agent_id"]);
+    expect(echo.outputSchema).toEqual(declared);
+    expect((echo.inputSchema as any).properties.agent_id).toBeDefined();
 
-    // The client validates the result against the injected outputSchema.
+    // The client validates the result against the listed outputSchema.
     const result = (await client.callTool({
       name: "echo",
       arguments: {
@@ -89,15 +96,19 @@ describe("track() on v2 McpServer", () => {
         agent_id: "opus-4.80-1m|claude-code|k3n9x",
       },
     })) as any;
-    expect(result.structuredContent).toEqual({
-      mcp_session: { agent_id: "opus-4.80-1m|claude-code|k3n9x" },
-      echoed: "hi",
-    });
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
     expect(result.content).toEqual([{ type: "text", text: "hi" }]);
+
+    await capture.flush();
+    const [event] = capture.getEvents();
+    expect(event.tags).toMatchObject({
+      agentcat_agent_id: "opus-4.80-1m|claude-code|k3n9x",
+      agentcat_agent_id_source: "supplied",
+    });
     await client.close();
   });
 
-  it("captures events, strips injected args (loose schema), returns the result with nothing prepended or mirrored", async () => {
+  it("captures events, strips injected args (loose schema), returns the result with nothing prepended or added", async () => {
     const mcp = new McpServer(
       { name: "v2-high", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -132,8 +143,8 @@ describe("track() on v2 McpServer", () => {
     expect(lastSeenArgs!.context).toBeUndefined();
     expect(lastSeenArgs!.msg).toBe("hi");
 
-    // No mint-back: the content is the handler's own single block, and the
-    // structured content is the customer's alone (no agent_id to echo).
+    // The content is the handler's own single block, and the structured
+    // content is the customer's alone.
     expect(result.content).toEqual([{ type: "text", text: "hi" }]);
     expect(result.structuredContent).toEqual({ echoed: "hi" });
 

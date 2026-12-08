@@ -9,13 +9,11 @@ import {
 } from "../modules/tools.js";
 import {
   InjectedParamsRegistry,
-  OutputInjectionRegistry,
   getDeclaredSessionParams,
   getEngineState,
   getReportedConflicts,
   recordCustomerOwnedReportMissing,
   setInjectedParamsRegistry,
-  setOutputInjectionRegistry,
 } from "./registry.js";
 import { rewrapAllTools } from "./innerTap.js";
 import { checkServerInfoOnToolList } from "../modules/serverInfo.js";
@@ -23,7 +21,6 @@ import { checkServerInfoOnToolList } from "../modules/serverInfo.js";
 export interface InjectedList {
   tools: any[];
   registry: InjectedParamsRegistry;
-  outputRegistry: OutputInjectionRegistry;
 }
 
 /**
@@ -54,7 +51,6 @@ export function buildInjectedList(
   // enableTracing:false skips handle injection wholesale (spec guard).
   const tracingEnabled = data.options.enableTracing !== false;
   const registry: InjectedParamsRegistry = new Map();
-  const outputRegistry: OutputInjectionRegistry = new Set();
   result = addHandleParametersToTools(
     result,
     {
@@ -65,7 +61,6 @@ export function buildInjectedList(
       declaredSessionParams: getDeclaredSessionParams(data),
     },
     registry,
-    outputRegistry,
   );
   if (data.options.enableToolCallContext) {
     result = addContextParameterToTools(
@@ -80,7 +75,7 @@ export function buildInjectedList(
     const name = (t as any)?.name;
     if (name && !registry.has(name)) registry.set(name, new Set());
   }
-  return { tools: result, registry, outputRegistry };
+  return { tools: result, registry };
 }
 
 /**
@@ -122,7 +117,6 @@ export function installListWrap(server: MCPServerLike): void {
     try {
       const injected = buildInjectedList(data, tools);
       setInjectedParamsRegistry(server, injected.registry);
-      setOutputInjectionRegistry(server, injected.outputRegistry);
 
       // Inner-tap re-sweep: catches tools registered or update()d since the
       // last wrap pass (v2 update() regenerates executor).

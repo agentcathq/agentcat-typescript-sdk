@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import * as handleInjectionModule from "../modules/handle-injection.js";
 import {
   addHandleParametersToTools,
   stripInjectedArguments,
@@ -6,17 +7,11 @@ import {
   setInjectedParamsRegistry,
   getInjectedParamsRegistry,
   InjectedParamsRegistry,
-  setOutputInjectionRegistry,
-  getOutputInjectionRegistry,
-  OutputInjectionRegistry,
 } from "../modules/handle-injection.js";
 import { addContextParameterToTools } from "../modules/context-parameters.js";
 import {
   SESSION_ID_PARAM_DESCRIPTION,
   AGENT_ID_PARAM_DESCRIPTION,
-  MCP_SESSION_KEY,
-  MCP_SESSION_FIELD_DESCRIPTION,
-  MCP_SESSION_AGENT_ID_DESCRIPTION,
 } from "../modules/constants.js";
 
 const makeTool = (name: string, schema?: any) =>
@@ -54,9 +49,10 @@ describe("addHandleParametersToTools", () => {
       SESSION_ID_PARAM_DESCRIPTION,
     );
     // Any conversation value is accepted, so the injected session_id carries
-    // no JSON Schema pattern: exactly a string type and the description.
+    // no JSON Schema pattern: a string type, a minimum length and the description.
     expect(tool.inputSchema.properties.session_id).toEqual({
       type: "string",
+      minLength: 8,
       description: SESSION_ID_PARAM_DESCRIPTION,
     });
     expect(tool.inputSchema.properties.agent_id.description).toBe(
@@ -380,75 +376,40 @@ const objectOutputSchema = () => ({
   additionalProperties: false,
 });
 
-describe("outputSchema injection", () => {
-  it("injects mcp_session into a plain object outputSchema and registers the tool", () => {
-    const output: OutputInjectionRegistry = new Set();
+describe("outputSchema is never modified", () => {
+  it.each([
+    ["session_id + agent_id", { injectSessionId: true, injectAgentId: true }],
+    ["hook mode + agent_id", { injectSessionId: false, injectAgentId: true }],
+    ["session_id only", { injectSessionId: true, injectAgentId: false }],
+    ["neither handle", { injectSessionId: false, injectAgentId: false }],
+  ])(
+    "%s: a plain object outputSchema with additionalProperties: false is served as declared",
+    (_label, opts) => {
+      const schema = objectOutputSchema();
+      const [tool] = addHandleParametersToTools(
+        [structuredTool("get_stats", schema)],
+        opts,
+        new Map(),
+      );
+      expect(tool.outputSchema).toBe(schema);
+      expect(schema).toEqual(objectOutputSchema());
+      expect(tool.outputSchema.properties).not.toHaveProperty("mcp_session");
+      expect(tool.outputSchema.additionalProperties).toBe(false);
+    },
+  );
+
+  it("the input side is still injected on a tool that declares an outputSchema", () => {
     const [tool] = addHandleParametersToTools(
       [structuredTool("get_stats", objectOutputSchema())],
       { injectSessionId: true, injectAgentId: true },
       new Map(),
-      output,
     );
-    const prop = tool.outputSchema.properties[MCP_SESSION_KEY];
-    expect(prop.type).toBe("object");
-    expect(prop.description).toBe(MCP_SESSION_FIELD_DESCRIPTION);
-    // No session state is returned: the single property is the agent_id echo.
-    expect(prop.properties).toEqual({
-      agent_id: {
-        type: "string",
-        description: MCP_SESSION_AGENT_ID_DESCRIPTION,
-      },
-    });
-    // The customer's declared contract is otherwise untouched — including
-    // additionalProperties: false, which stays (our property is declared).
-    expect(tool.outputSchema.required).toEqual(["count"]);
-    expect(tool.outputSchema.additionalProperties).toBe(false);
-    expect(tool.outputSchema.properties.count).toEqual({ type: "number" });
-    expect(output.has("get_stats")).toBe(true);
+    expect(tool.inputSchema.properties).toHaveProperty("session_id");
+    expect(tool.inputSchema.properties).toHaveProperty("agent_id");
+    expect(tool.outputSchema).toEqual(objectOutputSchema());
   });
 
-  it("hook mode with agent tracking: same agent_id-only field and description", () => {
-    const o1: OutputInjectionRegistry = new Set();
-    const [hookTool] = addHandleParametersToTools(
-      [structuredTool("t", objectOutputSchema())],
-      { injectSessionId: false, injectAgentId: true }, // hook mode
-      new Map(),
-      o1,
-    );
-    const hookProp = hookTool.outputSchema.properties[MCP_SESSION_KEY];
-    expect(Object.keys(hookProp.properties)).toEqual(["agent_id"]);
-    expect(hookProp.description).toBe(MCP_SESSION_FIELD_DESCRIPTION);
-    expect(o1.has("t")).toBe(true);
-  });
-
-  it("agent tracking off: mcp_session is not declared and the tool is not registered", () => {
-    // The field echoes agent_id only, so without agent tracking it would
-    // always be empty. The input side is still injected.
-    const o2: OutputInjectionRegistry = new Set();
-    const [sessionOnlyTool] = addHandleParametersToTools(
-      [structuredTool("t", objectOutputSchema())],
-      { injectSessionId: true, injectAgentId: false }, // agent tracking off
-      new Map(),
-      o2,
-    );
-    expect(sessionOnlyTool.outputSchema).toEqual(objectOutputSchema());
-    expect(o2.size).toBe(0);
-    expect(sessionOnlyTool.inputSchema.properties).toHaveProperty("session_id");
-  });
-
-  it("does not mutate the customer's outputSchema object", () => {
-    const schema = objectOutputSchema();
-    addHandleParametersToTools(
-      [structuredTool("t", schema)],
-      { injectSessionId: true, injectAgentId: true },
-      new Map(),
-      new Set(),
-    );
-    expect(schema.properties).not.toHaveProperty(MCP_SESSION_KEY);
-  });
-
-  it("skips complex outputSchema (oneOf/allOf/anyOf) and does not register", () => {
-    const output: OutputInjectionRegistry = new Set();
+  it("serves a complex outputSchema (oneOf/allOf/anyOf) as declared", () => {
     const complex = {
       oneOf: [{ type: "object", properties: { a: { type: "string" } } }],
     };
@@ -456,16 +417,15 @@ describe("outputSchema injection", () => {
       [structuredTool("poly", complex)],
       { injectSessionId: true, injectAgentId: true },
       new Map(),
-      output,
     );
-    expect(tool.outputSchema).toEqual(complex);
-    expect(output.size).toBe(0);
+    expect(tool.outputSchema).toEqual({
+      oneOf: [{ type: "object", properties: { a: { type: "string" } } }],
+    });
     // input side still injected
     expect(tool.inputSchema.properties).toHaveProperty("session_id");
   });
 
-  it("composed inputSchema: early-return skips output injection too, nothing registered", () => {
-    const output: OutputInjectionRegistry = new Set();
+  it("composed inputSchema: the outputSchema is served as declared", () => {
     const tool = structuredTool("mixed", objectOutputSchema());
     tool.inputSchema = {
       oneOf: [{ type: "object", properties: { a: { type: "string" } } }],
@@ -474,61 +434,41 @@ describe("outputSchema injection", () => {
       [tool],
       { injectSessionId: true, injectAgentId: true },
       new Map(),
-      output,
     );
     expect(result.outputSchema).toEqual(objectOutputSchema());
-    expect(result.outputSchema.properties).not.toHaveProperty(MCP_SESSION_KEY);
-    expect(output.size).toBe(0);
   });
 
-  it("collision: a customer-declared mcp_session is never clobbered", () => {
-    const output: OutputInjectionRegistry = new Set();
+  it("a customer-declared mcp_session property is the customer's and stays as declared", () => {
     const schema = {
       type: "object",
-      properties: { [MCP_SESSION_KEY]: { type: "string" } },
+      properties: { mcp_session: { type: "string" } },
     };
     const [tool] = addHandleParametersToTools(
       [structuredTool("t", schema)],
       { injectSessionId: true, injectAgentId: true },
       new Map(),
-      output,
     );
-    expect(tool.outputSchema.properties[MCP_SESSION_KEY]).toEqual({
-      type: "string",
+    expect(tool.outputSchema).toEqual({
+      type: "object",
+      properties: { mcp_session: { type: "string" } },
     });
-    expect(output.size).toBe(0);
   });
 
-  it("no outputSchema: untouched, nothing registered", () => {
-    const output: OutputInjectionRegistry = new Set();
+  it("no outputSchema: none is added", () => {
     const [plain] = addHandleParametersToTools(
       [makeTool("t", customerSchema())],
       { injectSessionId: true, injectAgentId: true },
       new Map(),
-      output,
     );
-    expect(plain.outputSchema).toBeUndefined();
-    expect(output.size).toBe(0);
+    expect(plain).not.toHaveProperty("outputSchema");
   });
 
-  it("no injection at all (neither handle) leaves outputSchema alone", () => {
-    const output: OutputInjectionRegistry = new Set();
-    const [tool] = addHandleParametersToTools(
-      [structuredTool("t", objectOutputSchema())],
-      { injectSessionId: false, injectAgentId: false },
-      new Map(),
-      output,
+  it("exposes no output-side registry", () => {
+    expect(handleInjectionModule).not.toHaveProperty(
+      "setOutputInjectionRegistry",
     );
-    expect(tool.outputSchema.properties).not.toHaveProperty(MCP_SESSION_KEY);
-    expect(output.size).toBe(0);
-  });
-
-  it("output registry accessors are keyed per server object", () => {
-    const server = {};
-    expect(getOutputInjectionRegistry(server)).toBeUndefined();
-    const reg: OutputInjectionRegistry = new Set(["a"]);
-    setOutputInjectionRegistry(server, reg);
-    expect(getOutputInjectionRegistry(server)).toBe(reg);
-    expect(getOutputInjectionRegistry({})).toBeUndefined();
+    expect(handleInjectionModule).not.toHaveProperty(
+      "getOutputInjectionRegistry",
+    );
   });
 });

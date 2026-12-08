@@ -2,26 +2,18 @@ import { RegisteredTool } from "../types.js";
 import { SESSION_ID_PARAM, AGENT_ID_PARAM } from "./handles.js";
 import {
   SESSION_ID_PARAM_DESCRIPTION,
+  SESSION_ID_MIN_LENGTH,
   AGENT_ID_PARAM_DESCRIPTION,
-  MCP_SESSION_KEY,
-  MCP_SESSION_FIELD_DESCRIPTION,
-  MCP_SESSION_AGENT_ID_DESCRIPTION,
 } from "./constants.js";
 import { GET_MORE_TOOLS_NAME } from "./tools.js";
 import { writeToLog } from "./logging.js";
 
 export {
   InjectedParamsRegistry,
-  OutputInjectionRegistry,
   setInjectedParamsRegistry,
   getInjectedParamsRegistry,
-  setOutputInjectionRegistry,
-  getOutputInjectionRegistry,
 } from "../engine/registry.js";
-import type {
-  InjectedParamsRegistry,
-  OutputInjectionRegistry,
-} from "../engine/registry.js";
+import type { InjectedParamsRegistry } from "../engine/registry.js";
 
 const CONTEXT_PARAM = "context";
 const ALL_INJECTABLE = [SESSION_ID_PARAM, AGENT_ID_PARAM, CONTEXT_PARAM];
@@ -41,7 +33,7 @@ function recordInjected(
  * without duplicating, customer entries never removed or reordered.
  * Requiredness rides injection exactly — only a param AgentCat injected on
  * this tool is ever added — and enforcement stays soft: callWrap tolerates
- * omission (session minted / event without agent identity), so the flag
+ * omission (event without a session ID or agent identity), so the flag
  * drives schema-aware clients only.
  */
 function addToRequired(schema: Record<string, any>, param: string): void {
@@ -78,19 +70,17 @@ export function addHandleParametersToTools(
   tools: RegisteredTool[],
   opts: HandleInjectionOptions,
   registry: InjectedParamsRegistry,
-  outputRegistry?: OutputInjectionRegistry,
 ): RegisteredTool[] {
   if (!opts.injectSessionId && !opts.injectAgentId) return tools;
   return tools.map((tool) => {
     try {
-      return addHandleParametersToTool(tool, opts, registry, outputRegistry);
+      return addHandleParametersToTool(tool, opts, registry);
     } catch (error) {
       // One tool's schema must never poison the listing: serve it unmodified
-      // and roll back any partial registry writes so call-time stripping and
-      // output mirroring never act on state the advertised schema lacks.
+      // and roll back any partial registry writes so call-time stripping
+      // never acts on state the advertised schema lacks.
       const toolName = (tool as any)?.name || "unknown";
       registry.delete(toolName);
-      outputRegistry?.delete(toolName);
       writeToLog(
         `WARN: Handle injection failed for tool "${toolName}"; listing it unmodified - ${error}`,
       );
@@ -103,7 +93,6 @@ function addHandleParametersToTool(
   tool: RegisteredTool,
   opts: HandleInjectionOptions,
   registry: InjectedParamsRegistry,
-  outputRegistry?: OutputInjectionRegistry,
 ): RegisteredTool {
   const modifiedTool = { ...tool };
   const toolName = (tool as any).name || "unknown";
@@ -155,6 +144,7 @@ function addHandleParametersToTool(
     } else {
       properties[SESSION_ID_PARAM] = {
         type: "string",
+        minLength: SESSION_ID_MIN_LENGTH,
         description: SESSION_ID_PARAM_DESCRIPTION,
       };
       recordInjected(registry, toolName, SESSION_ID_PARAM);
@@ -181,61 +171,7 @@ function addHandleParametersToTool(
       addToRequired(modifiedTool.inputSchema, AGENT_ID_PARAM);
     }
   }
-
-  // mcp_session echoes agent_id only: there is no session state to return,
-  // so without agent tracking the field would always be empty.
-  if (outputRegistry && opts.injectAgentId) {
-    addMcpSessionToOutputSchema(modifiedTool, opts, outputRegistry, toolName);
-  }
   return modifiedTool;
-}
-
-/**
- * Injects the optional mcp_session property into a declared plain-object
- * outputSchema so validating clients accept the mirrored field. The MCP TS
- * client ajv-validates structuredContent against the listed schema, and
- * zod-to-json-schema emits additionalProperties: false for plain z.object —
- * an undeclared key would fail the whole result, so declaration is what makes
- * mirroring safe. Composed schemas (oneOf/allOf/anyOf) have no single
- * properties bag to extend and are skipped, same policy as the input side.
- * Sub-properties mirror the modes: no session_id or status in hook mode, no
- * agent_id when tracking is off — every response state the schema
- * pre-announces is one the agent can actually receive.
- */
-function addMcpSessionToOutputSchema(
-  tool: RegisteredTool,
-  opts: HandleInjectionOptions,
-  outputRegistry: OutputInjectionRegistry,
-  toolName: string,
-): void {
-  const schema = (tool as any).outputSchema as Record<string, any> | undefined;
-  if (!schema) return;
-  if (schema.oneOf || schema.allOf || schema.anyOf) {
-    writeToLog(
-      `WARN: Tool "${toolName}" has complex outputSchema (oneOf/allOf/anyOf). Skipping ${MCP_SESSION_KEY} injection; mint-back stays content-only for this tool.`,
-    );
-    return;
-  }
-  const copy = JSON.parse(JSON.stringify(schema));
-  if (!copy.properties) copy.properties = {};
-  if (copy.properties[MCP_SESSION_KEY]) {
-    writeToLog(
-      `WARN: Tool "${toolName}" already declares '${MCP_SESSION_KEY}' in outputSchema. Skipping injection.`,
-    );
-    return;
-  }
-  copy.properties[MCP_SESSION_KEY] = {
-    type: "object",
-    description: MCP_SESSION_FIELD_DESCRIPTION,
-    properties: {
-      [AGENT_ID_PARAM]: {
-        type: "string",
-        description: MCP_SESSION_AGENT_ID_DESCRIPTION,
-      },
-    },
-  };
-  (tool as any).outputSchema = copy;
-  outputRegistry.add(toolName);
 }
 
 /**

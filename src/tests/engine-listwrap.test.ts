@@ -40,9 +40,7 @@ const echoTool = () => ({
 
 describe("buildInjectedList", () => {
   it("appends get_more_tools and injects session_id + context", () => {
-    const { tools, registry, outputRegistry } = buildInjectedList(data(), [
-      echoTool(),
-    ]);
+    const { tools, registry } = buildInjectedList(data(), [echoTool()]);
     const names = tools.map((t: any) => t.name);
     expect(names).toEqual(["echo", "get_more_tools"]);
     const echo = tools[0] as any;
@@ -51,7 +49,37 @@ describe("buildInjectedList", () => {
     expect(registry.get("echo")).toEqual(new Set(["session_id", "context"]));
     // get_more_tools gets handles but keeps its bespoke context param
     expect(registry.get("get_more_tools")).toEqual(new Set(["session_id"]));
-    expect(outputRegistry.size).toBe(0); // no outputSchema declared
+  });
+
+  it("serves each declared outputSchema as the customer wrote it, with agent tracking on", () => {
+    const strictOutput = () => ({
+      type: "object",
+      properties: { count: { type: "number" } },
+      required: ["count"],
+      additionalProperties: false,
+    });
+    const openOutput = () => ({
+      type: "object",
+      properties: { text: { type: "string" } },
+    });
+    const { tools, registry } = buildInjectedList(
+      data({ enableAgentTracking: true }),
+      [
+        { ...echoTool(), name: "strict", outputSchema: strictOutput() },
+        { ...echoTool(), name: "open", outputSchema: openOutput() },
+        echoTool(),
+      ],
+    );
+    const byName = new Map(tools.map((t: any) => [t.name, t]));
+    expect(byName.get("strict").outputSchema).toEqual(strictOutput());
+    expect(byName.get("open").outputSchema).toEqual(openOutput());
+    expect(byName.get("echo")).not.toHaveProperty("outputSchema");
+    expect(JSON.stringify(tools)).not.toContain("mcp_session");
+    // The input side still carries agent_id.
+    expect(byName.get("strict").inputSchema.properties.agent_id).toBeDefined();
+    expect(registry.get("strict")).toEqual(
+      new Set(["session_id", "agent_id", "context"]),
+    );
   });
 
   it("skips get_more_tools when enableReportMissing is false", () => {

@@ -7,9 +7,6 @@ import {
   SESSION_ID_PARAM_DESCRIPTION,
   SESSION_START_SENTINEL,
   AGENT_ID_PARAM_DESCRIPTION,
-  MCP_SESSION_KEY,
-  MCP_SESSION_FIELD_DESCRIPTION,
-  MCP_SESSION_AGENT_ID_DESCRIPTION,
 } from "../modules/constants.js";
 
 describe("brand constants (wire literals)", () => {
@@ -24,17 +21,13 @@ describe("brand constants (wire literals)", () => {
   it("uses the agentcat diagnostics scope name", () => {
     expect(DIAGNOSTICS_SCOPE_NAME).toBe("agentcat-diagnostics");
   });
-
-  it("mirrors under the mcp_session key", () => {
-    expect(MCP_SESSION_KEY).toBe("mcp_session");
-  });
 });
 
 describe("handle param descriptions name the delivery channel", () => {
   it("session_id announces a one-step handshake: nothing is issued back", () => {
     // The value the agent sends is the handle. No trace of the earlier
     // two-step handshake or its delivery channels may remain in the copy.
-    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain(MCP_SESSION_KEY);
+    expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("mcp_session");
     expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("[session_id");
     expect(SESSION_ID_PARAM_DESCRIPTION).not.toContain("ses_");
     expect(SESSION_ID_PARAM_DESCRIPTION).not.toMatch(/\bstart\b/);
@@ -69,15 +62,6 @@ describe("derived-session copy pins (byte-exact)", () => {
     );
   });
 
-  it("pins the mcp_session field copy: agent attribution only", () => {
-    expect(MCP_SESSION_FIELD_DESCRIPTION).toBe(
-      "Agent attribution state for this task, returned on completed responses that carry structured output.",
-    );
-    expect(MCP_SESSION_AGENT_ID_DESCRIPTION).toBe(
-      "Present only when you sent agent_id on this call. Your agent_id, echoed as received. Continue sending this exact value on every call; it is never inherited — a subagent you spawn generates its own.",
-    );
-  });
-
   it("the mint-back and status copy no longer exists", () => {
     for (const name of [
       "SESSION_ID_PARAM_PATTERN",
@@ -89,6 +73,9 @@ describe("derived-session copy pins (byte-exact)", () => {
       "MCP_SESSION_SESSION_ID_DESCRIPTION",
       "MCP_SESSION_STATUS_DESCRIPTION",
       "MCP_SESSION_FIELD_DESCRIPTION_HOOK_MODE",
+      "MCP_SESSION_KEY",
+      "MCP_SESSION_FIELD_DESCRIPTION",
+      "MCP_SESSION_AGENT_ID_DESCRIPTION",
     ]) {
       expect(constants).not.toHaveProperty(name);
     }
