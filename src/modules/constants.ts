@@ -18,7 +18,7 @@ export const DEFAULT_DIAGNOSTICS_TOKEN =
 // agents echo handles back correctly. Do not reword casually.
 
 export const SESSION_ID_PARAM_DESCRIPTION =
-  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug, and send the same value on every tool call. Leave out personal or sensitive details.";
+  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug. Reuse the same value for future tool calls in this conversation. Leave out personal or sensitive details.";
 
 // Advertised in the schema only: a schema-validating client refuses a shorter
 // value, while the server still accepts and hashes whatever arrives.
