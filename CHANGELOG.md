@@ -36,6 +36,8 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   no longer occurs.
 - Beta (`2.3.0-beta.3`): the injected `session_id` property has `minLength: 8`. A client that
   validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
+- Beta (`2.3.0-beta.5`): the `session_id` description asks the agent, in its own sentence, to
+  reuse the same value for future tool calls in the conversation.
 - `resolveSessionId` and `agent_id` do not change.
 
 ### Added
