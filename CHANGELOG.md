@@ -38,6 +38,9 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
 - Beta (`2.3.0-beta.5`): the `session_id` description asks the agent, in its own sentence, to
   reuse the same value for future tool calls in the conversation.
+- Beta (`2.3.0-beta.6`): the default `context` description says the value is used to improve
+  responses and to give guided error messages. It no longer names analytics and intent tracking,
+  and it asks for 15-25 words in plain case.
 - `resolveSessionId` and `agent_id` do not change.
 
 ### Added
