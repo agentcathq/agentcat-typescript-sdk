@@ -41,6 +41,10 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 - Beta (`2.3.0-beta.6`): the default `context` description says the value is used to improve
   responses and to give guided error messages. It no longer names analytics and intent tracking,
   and it asks for 15-25 words in plain case.
+- Beta (`2.3.0-beta.7`): the `get_more_tools` description no longer tells the agent to call it
+  "whenever" a task "might benefit". It now tells the agent that it may check for more tools
+  when it has hit a dead end with the current ones. Its `context` input asks what kind of tool
+  the agent is looking for, and its answer says that the full tool list was shown.
 - `resolveSessionId` and `agent_id` do not change.
 
 ### Added

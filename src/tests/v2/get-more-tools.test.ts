@@ -44,7 +44,9 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
     const { tools } = await client.listTools();
     const gmt = tools.find((t) => t.name === "get_more_tools")!;
     expect(gmt).toBeDefined();
-    expect(gmt.description).toContain("Check for additional tools");
+    expect(gmt.description).toContain(
+      "you may check to see if more tools are available",
+    );
     expect((gmt.inputSchema as any).required).toContain("context");
     expect((gmt.inputSchema as any).properties).toHaveProperty("session_id");
     expect((gmt.inputSchema as any).properties).toHaveProperty("agent_id");
@@ -67,9 +69,9 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
       name: "get_more_tools",
       arguments: { context: missingDescription },
     });
-    expect(result.content[0].text).toContain("Unfortunately");
+    expect(result.content[0].text).toContain("full tool list");
     expect(result.content[0].text).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
 
     const [event] = capture.getEvents();
@@ -99,7 +101,7 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
     expect(mintBackOf(result)).toBeUndefined();
     expect(result.content).toHaveLength(1);
     expect(result.content[0].text).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
 
     await capture.flush();
@@ -112,7 +114,7 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
     // No SDK-authored session text anywhere on the event.
     expect(JSON.stringify(event.response)).not.toContain("[session_id");
     expect(JSON.stringify(event.response)).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     await client.close();
   });

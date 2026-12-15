@@ -67,7 +67,7 @@ describe("v2 options: enableTracing false", () => {
       arguments: { context: "need a search tool" },
     });
     expect(result.content[0].text).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     expect(mintBackOf(result)).toBeUndefined();
     expect(capture.getEvents()).toHaveLength(0);

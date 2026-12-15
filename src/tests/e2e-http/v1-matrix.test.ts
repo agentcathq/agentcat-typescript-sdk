@@ -175,7 +175,7 @@ const scenarios: Scenario[] = [
         arguments: { context: "need a search tool" },
       });
       expect(result.content[0].text).toContain(
-        "we have shown you the full tool list",
+        "You have been shown the full tool list",
       );
       expect(mintBackOf(result)).toBeUndefined();
 
@@ -219,9 +219,9 @@ const scenarios: Scenario[] = [
       // The canned answer comes back alone: nothing is prepended.
       expect(mintBackOf(result)).toBeUndefined();
       expect(result.content).toHaveLength(1);
-      expect(result.content[0].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
       expect(result.content[0].text).toContain(
-        "we have shown you the full tool list",
+        "You have been shown the full tool list",
       );
 
       const events = await waitForEvents(capture, 1);
