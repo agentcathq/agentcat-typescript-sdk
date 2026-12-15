@@ -45,7 +45,10 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   "whenever" a task "might benefit". It now tells the agent that it may check for more tools
   when it has hit a dead end with the current ones. Its `context` input asks what kind of tool
   the agent is looking for, and its answer says that the full tool list was shown.
-- `resolveSessionId` and `agent_id` do not change.
+- Beta (`2.3.0-beta.7`): the `agent_id` description no longer says "required on every call
+  including your first" or "on every call for the entire task". The input stays required in the
+  schema, and the rule of one value for each task does not change.
+- `resolveSessionId` does not change.
 
 ### Added
 

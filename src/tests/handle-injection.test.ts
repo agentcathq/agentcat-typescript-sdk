@@ -258,8 +258,11 @@ describe("addHandleParametersToTools", () => {
   });
 
   it("agent_id copy prescribes the self-chosen model|harness|nonce format", () => {
+    // The schema's required list enforces the field; the copy must not read
+    // as an order to make a call ("on every call").
+    expect(AGENT_ID_PARAM_DESCRIPTION).not.toMatch(/every call/i);
     expect(AGENT_ID_PARAM_DESCRIPTION).toContain(
-      "required on every call including your first",
+      "keep the same exact value for the whole task",
     );
     expect(AGENT_ID_PARAM_DESCRIPTION).toContain(
       "opus-4.80-1m|claude-code|k3n9x",
