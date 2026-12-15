@@ -57,7 +57,7 @@ describe("Report Missing Tool", () => {
       expect(reportMissingTool).toBeDefined();
       expect(reportMissingTool.name).toBe("get_more_tools");
       expect(reportMissingTool.description).toContain(
-        "Check for additional tools",
+        "you may check to see if more tools are available",
       );
 
       // Verify context is required
@@ -163,7 +163,7 @@ describe("Report Missing Tool", () => {
       );
 
       // Verify response
-      expect(result.content[0].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -212,7 +212,7 @@ describe("Report Missing Tool", () => {
       );
 
       // Verify response acknowledges the feedback
-      expect(result.content[0].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -258,7 +258,7 @@ describe("Report Missing Tool", () => {
       );
 
       // The function handles undefined gracefully
-      expect(result.content[0].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       await eventCapture.stop();
     });

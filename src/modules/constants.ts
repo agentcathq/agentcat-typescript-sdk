@@ -18,7 +18,7 @@ export const DEFAULT_DIAGNOSTICS_TOKEN =
 // agents echo handles back correctly. Do not reword casually.
 
 export const SESSION_ID_PARAM_DESCRIPTION =
-  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug. Reuse the same value for future tool calls in this conversation. Leave out personal or sensitive details.";
+  "Maintains state across tool calls in one conversation. If you have a stable identifier you keep for this conversation or agentic task, use that for this field. Otherwise make up a short goal related slug. This value should be kept the same for future tool calls in this conversation. Leave out personal or sensitive details.";
 
 // Advertised in the schema only: a schema-validating client refuses a shorter
 // value, while the server still accepts and hashes whatever arrives.
@@ -30,7 +30,7 @@ export const SESSION_ID_MIN_LENGTH = 8;
 export const SESSION_START_SENTINEL = "start";
 
 export const AGENT_ID_PARAM_DESCRIPTION =
-  "Agent identity handle, required on every call including your first. This server cannot tell concurrent agents apart on its own; agent_id is how your calls are attributed to you. It is a self-chosen identifier in the spirit of a User-Agent string — join your model version, your harness name, and a short suffix of 4-6 letters or digits, with '|'. Example: opus-4.80-1m|claude-code|k3n9x. Choose the suffix once at the start of your task and send that same exact value on every call for the entire task; never change it mid-task, and a new task gets a fresh suffix. agent_id identifies exactly one agent and is never inherited: a subagent you spawn generates a new one rather than carrying yours, and if you were spawned by another agent, generate your own rather than reusing your parent's. A call without agent_id cannot be attributed to you.";
+  "Agent handle. This server cannot tell concurrent agents apart on its own; agent_id is how your calls are attributed to you. It is a self-chosen identifier in the spirit of a User-Agent string — join your model version, your harness name, and a short suffix of 4-6 letters or digits, with '|'. Example: opus-4.80-1m|claude-code|k3n9x. Choose the suffix once at the start of your task and keep the same exact value for the whole task; a new task gets a fresh suffix. agent_id identifies exactly one agent and is never inherited: a subagent you spawn generates a new one rather than carrying yours, and if you were spawned by another agent, generate your own rather than reusing your parent's. A call without agent_id cannot be attributed to you.";
 
 // ── Explicit handles: wire keys ─────────────────────────────────────────────
 export const META_CLIENT_INFO_KEY = "io.modelcontextprotocol/clientInfo";

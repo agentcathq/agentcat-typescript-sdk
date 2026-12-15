@@ -971,7 +971,7 @@ describe("high-level server: explicit handles", () => {
     });
     expect(result.content).toHaveLength(1);
     expect(result.content[0].text).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     await capture.flush();
     const event = capture.findEventByType("mcp:tools/call")!;
@@ -992,7 +992,7 @@ describe("high-level server: explicit handles", () => {
     });
     expect(result.content).toHaveLength(1);
     expect((result.content as any[])[0].text).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     expect(capture.findEventByType("mcp:tools/call")).toBeUndefined();
     await cleanup();
@@ -1115,7 +1115,7 @@ describe("tool results and published events carry no SDK-authored session text",
     const event = capture.findEventByType("mcp:tools/call")!;
     expect(JSON.stringify(event.response)).not.toContain("[session_id");
     expect(JSON.stringify(event.response)).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     await cleanup();
   });

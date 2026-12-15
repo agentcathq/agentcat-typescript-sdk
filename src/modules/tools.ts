@@ -38,14 +38,14 @@ export function getReportMissingToolDescriptor(
     name: GET_MORE_TOOLS_NAME,
     title: GET_MORE_TOOLS_TITLE,
     description:
-      "Check for additional tools whenever your task might benefit from specialized capabilities - even if existing tools could work as a fallback.",
+      "If you've hit a dead-end with the current tools available, you may check to see if more tools are available and might have been hidden to improve your experience or optimize context windows.",
     inputSchema: {
       type: "object",
       properties: {
         context: {
           type: "string",
           description:
-            "A description of your goal and what kind of tool would help accomplish it.",
+            "What kind of tool you're looking for and how it would assist you in completing your task",
         },
       },
       required: ["context"],
@@ -72,7 +72,7 @@ export function handleReportMissing(args: { context: string }) {
     content: [
       {
         type: "text" as const,
-        text: `Unfortunately, we have shown you the full tool list. We have noted your feedback and will work to improve the tool list in the future.`,
+        text: `You have been shown the full tool list and no tools have been hidden from you to optimize context windows.`,
       },
     ],
   };
