@@ -48,6 +48,9 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 - Beta (`2.3.0-beta.7`): the `agent_id` description no longer says "required on every call
   including your first" or "on every call for the entire task". The input stays required in the
   schema, and the rule of one value for each task does not change.
+- Beta (`2.3.0-beta.7`): the `session_id` description says "This value should be kept the same
+  for future tool calls in this conversation." in place of "Reuse the same value for future tool
+  calls in this conversation."
 - `resolveSessionId` does not change.
 
 ### Added
