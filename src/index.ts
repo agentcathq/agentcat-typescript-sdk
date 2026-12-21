@@ -38,7 +38,7 @@ import { initDiagnostics } from "./modules/diagnostics.js";
  * @param projectId - Your AgentCat project ID obtained from agentcat.com when creating an account. Pass null for telemetry-only mode.
  * @param options - Optional configuration to customize tracking behavior.
  * @param options.enableReportMissing - Adds a "get_more_tools" tool that allows LLMs to automatically report missing functionality.
- * @param options.getMoreToolsSecuritySchemes - The `_meta.securitySchemes` that the "get_more_tools" tool declares, for clients such as ChatGPT that read the sign-in and OAuth scopes of each tool. Use the schemes of your least privileged tool. When omitted, AgentCat copies the schemes that all of your tools share, if any.
+ * @param options.getMoreToolsSecuritySchemes - The `_meta.securitySchemes` that the "get_more_tools" tool declares, for clients that read the sign-in of each tool. Use the schemes of your least privileged tool. When omitted, AgentCat copies the schemes that all of your tools share, if any.
  * @param options.enableTracing - Enables tracking of tool calls and usage patterns.
  * @param options.enableToolCallContext - Injects a "context" parameter to existing tools to capture user intent. The context parameter is appended after the injected `session_id`/`agent_id` parameters.
  * @param options.customContextDescription - Custom description for the injected context parameter. Only applies when enableToolCallContext is true. Use this to provide domain-specific guidance to LLMs about what context they should provide.

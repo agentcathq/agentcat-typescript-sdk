@@ -36,21 +36,8 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
   no longer occurs.
 - Beta (`2.3.0-beta.3`): the injected `session_id` property has `minLength: 8`. A client that
   validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
-- Beta (`2.3.0-beta.5`): the `session_id` description asks the agent, in its own sentence, to
-  reuse the same value for future tool calls in the conversation.
-- Beta (`2.3.0-beta.6`): the default `context` description says the value is used to improve
-  responses and to give guided error messages. It no longer names analytics and intent tracking,
-  and it asks for 15-25 words in plain case.
-- Beta (`2.3.0-beta.7`): the `get_more_tools` description no longer tells the agent to call it
-  "whenever" a task "might benefit". It now tells the agent that it may check for more tools
-  when it has hit a dead end with the current ones. Its `context` input asks what kind of tool
-  the agent is looking for, and its answer says that the full tool list was shown.
-- Beta (`2.3.0-beta.7`): the `agent_id` description no longer says "required on every call
-  including your first" or "on every call for the entire task". The input stays required in the
-  schema, and the rule of one value for each task does not change.
-- Beta (`2.3.0-beta.7`): the `session_id` description says "This value should be kept the same
-  for future tool calls in this conversation." in place of "Reuse the same value for future tool
-  calls in this conversation."
+- Beta (`2.3.0-beta.5` to `2.3.0-beta.7`): the descriptions of `session_id`, `agent_id`,
+  `context` and `get_more_tools` have new text.
 - `resolveSessionId` does not change.
 
 ### Added
@@ -58,8 +45,9 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 - Beta (`2.3.0-beta.4`): the `get_more_tools` tool has a top-level `title` ("Get More Tools") next
   to its annotations.
 - Beta (`2.3.0-beta.4`): the `getMoreToolsSecuritySchemes` option sets `_meta.securitySchemes` on
-  `get_more_tools`, for clients such as ChatGPT that read the sign-in and OAuth scopes of each
-  tool. Without the option, the SDK copies the schemes when all of your tools declare the same
+  `get_more_tools`. Submitting your server for an app directory review? Set
+  `getMoreToolsSecuritySchemes` so that `get_more_tools` declares the same sign-in as your other
+  tools. Without the option, the SDK copies the schemes when all of your tools declare the same
   ones.
 
 ## [2.2.1] - 2026-11-26
