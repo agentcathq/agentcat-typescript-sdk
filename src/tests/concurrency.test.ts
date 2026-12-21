@@ -4,7 +4,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 import { track } from "../index.js";
-import { EventCapture, setupTestHooks, sid } from "./test-utils.js";
+import {
+  EventCapture,
+  setupTestHooks,
+  sid,
+  conversationSid,
+} from "./test-utils.js";
 
 setupTestHooks();
 
@@ -70,15 +75,21 @@ describe("concurrent tool calls do not clobber each other's attribution", () => 
       ),
     );
 
+    // The session id is derived in the background pipeline, after identify.
+    await capture.flush();
     const events = capture
       .getEvents()
       .filter((e) => e.eventType === "mcp:tools/call");
     expect(events).toHaveLength(3);
+    expect(new Set(events.map((e) => e.sessionId)).size).toBe(3);
     for (const c of calls) {
       const event = events.find(
         (e) => (e.parameters as any).request.params.arguments.text === c.text,
       )!;
-      expect(event.sessionId).toBe(c.session_id);
+      // Each event hashes its own value with its own actor: no clobbering.
+      expect(event.sessionId).toBe(
+        conversationSid(event, c.session_id, `actor-${c.text}`),
+      );
       expect(event.tags).toMatchObject({ agentcat_agent_id: c.agent_id });
       expect(event.identifyActorGivenId).toBe(`actor-${c.text}`);
     }

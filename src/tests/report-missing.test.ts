@@ -8,7 +8,7 @@ import {
   CallToolResultSchema,
   ListToolsResultSchema,
 } from "@modelcontextprotocol/sdk/types";
-import { EventCapture, sid } from "./test-utils";
+import { EventCapture, sid, conversationSid } from "./test-utils";
 import { PublishEventRequestEventTypeEnum } from "agentcat-api";
 import { getServerTrackingData } from "../modules/internal";
 import { randomUUID } from "node:crypto";
@@ -57,7 +57,7 @@ describe("Report Missing Tool", () => {
       expect(reportMissingTool).toBeDefined();
       expect(reportMissingTool.name).toBe("get_more_tools");
       expect(reportMissingTool.description).toContain(
-        "Check for additional tools",
+        "you may check to see if more tools are available",
       );
 
       // Verify context is required
@@ -163,7 +163,7 @@ describe("Report Missing Tool", () => {
       );
 
       // Verify response
-      expect(result.content[1].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -212,7 +212,7 @@ describe("Report Missing Tool", () => {
       );
 
       // Verify response acknowledges the feedback
-      expect(result.content[1].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       // Wait for events
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -258,7 +258,7 @@ describe("Report Missing Tool", () => {
       );
 
       // The function handles undefined gracefully
-      expect(result.content[1].text).toContain("Unfortunately");
+      expect(result.content[0].text).toContain("full tool list");
 
       await eventCapture.stop();
     });
@@ -283,6 +283,7 @@ describe("Report Missing Tool", () => {
             name: "get_more_tools",
             arguments: {
               context: context,
+              session_id: "conv-report-missing",
             },
           },
         },
@@ -302,8 +303,14 @@ describe("Report Missing Tool", () => {
 
       // Verify event structure
       expect(reportEvent).toBeDefined();
-      expect(reportEvent?.sessionId).toBeDefined();
-      expect(reportEvent?.sessionId).not.toBe("");
+      expect(reportEvent?.sessionId).toBe(
+        conversationSid(
+          reportEvent!,
+          "conv-report-missing",
+          undefined,
+          "proj_abc123xyz",
+        ),
+      );
       expect(reportEvent?.resourceName).toBe("get_more_tools");
       expect(reportEvent?.parameters).toBeDefined();
       expect((reportEvent?.parameters as any).request.params.name).toBe(
@@ -312,6 +319,7 @@ describe("Report Missing Tool", () => {
       expect((reportEvent?.parameters as any).request.params.arguments).toEqual(
         {
           context: context,
+          session_id: "conv-report-missing",
         },
       );
 
@@ -334,8 +342,9 @@ describe("Report Missing Tool", () => {
         enableTracing: true,
       });
 
-      // Continuity is now the agent's job: it echoes the same session_id on
-      // every call, including get_more_tools, and every event lands on it.
+      // Continuity is the agent's job: it sends the same session_id value on
+      // every call, including get_more_tools, and every event lands on the
+      // one session derived from it.
       const sessionId = sid("report_missing_continuity");
 
       // Call add_todo
@@ -396,9 +405,14 @@ describe("Report Missing Tool", () => {
       // Should have 3 events
       expect(toolCallEvents.length).toBe(3);
 
-      // All should be attributed to the supplied task
+      // All should be attributed to the session derived from the value
+      for (const event of toolCallEvents) {
+        expect(event.sessionId).toBe(
+          conversationSid(event, sessionId, undefined, "test-project"),
+        );
+      }
       const sessionIds = toolCallEvents.map((e) => e.sessionId);
-      expect(new Set(sessionIds)).toEqual(new Set([sessionId]));
+      expect(new Set(sessionIds).size).toBe(1);
 
       // Verify the order and tool names
       expect(toolCallEvents[0].resourceName).toBe("add_todo");
@@ -563,6 +577,7 @@ describe("Report Missing Tool", () => {
               name: "get_more_tools",
               arguments: {
                 context: "Need OAuth integration tool",
+                session_id: "conv-oauth-1",
               },
             },
           },
@@ -587,6 +602,7 @@ describe("Report Missing Tool", () => {
               name: "get_more_tools",
               arguments: {
                 context: "Need OAuth2 authentication tool",
+                session_id: "conv-oauth-2",
               },
             },
           },
@@ -635,7 +651,7 @@ describe("Report Missing Tool", () => {
       });
 
       // Simulate a user discovering multiple missing tools during their workflow.
-      // The agent echoes one session_id across the whole workflow.
+      // The agent sends one session_id value across the whole workflow.
       const sessionId = sid("report_missing_workflow");
       const missingTools = [
         {
@@ -677,10 +693,15 @@ describe("Report Missing Tool", () => {
           e.resourceName === "get_more_tools",
       );
 
-      // All attributed to the one task the agent supplied
+      // All attributed to the one session derived from the supplied value
       expect(reportEvents.length).toBe(3);
+      for (const event of reportEvents) {
+        expect(event.sessionId).toBe(
+          conversationSid(event, sessionId, undefined, "test-project"),
+        );
+      }
       const sessionIds = reportEvents.map((e) => e.sessionId);
-      expect(new Set(sessionIds)).toEqual(new Set([sessionId]));
+      expect(new Set(sessionIds).size).toBe(1);
 
       // The sequence shows a workflow pattern:
       // Import -> Validate -> Process

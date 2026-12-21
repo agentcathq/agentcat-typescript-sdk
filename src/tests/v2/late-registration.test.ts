@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 
 // Module-scope capture of what the late-registered handler actually received —
 // result payload smuggling won't survive the wire schema.
@@ -89,8 +89,9 @@ describe("v2 late registration: registerTool AFTER track()", () => {
     expect(lastSeenArgs!.context).toBeUndefined();
     expect(lastSeenArgs!.message).toBe("hi");
 
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("late"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("late")));
     expect(event.userIntent).toBe("late strip test");
     // The event keeps the raw request, injected params included.
     expect((event.parameters as any).request.params.arguments.session_id).toBe(
@@ -122,8 +123,9 @@ describe("v2 late registration: registerTool AFTER track()", () => {
     });
     expect(result.isError).toBe(true); // v2 McpServer converts throws
 
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("late_err"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("late_err")));
     expect(event.isError).toBe(true);
     expect(event.error?.message).toContain("late kaboom with stack");
     expect(event.error?.stack).toBeTruthy(); // full stack via __agentcat_error
@@ -166,7 +168,7 @@ describe("v2 late registration: registerTool AFTER track()", () => {
         context: "verifying identify on dynamically added tools",
       },
     });
-    expect(result.content[1].text).toContain("post-track identification");
+    expect(result.content[0].text).toContain("post-track identification");
     expect(identifyCalled).toBe(true);
 
     const [event] = capture.getEvents();

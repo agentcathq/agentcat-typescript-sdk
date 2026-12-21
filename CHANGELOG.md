@@ -8,6 +8,48 @@ the [GitHub releases](https://github.com/agentcathq/agentcat-typescript-sdk/rele
 
 ## [Unreleased]
 
+### Changed
+
+- **Beta (`2.3.0-beta.1`, `beta` dist-tag): the `session_id` handshake has one step.** The agent
+  no longer sends `start` and waits for an issued `ses_` ID. It sends one value that stays the
+  same for the whole conversation: an identifier that it already keeps for the conversation,
+  or a short slug that it makes up from the goal. The SDK hashes that value with the project ID, the
+  given ID of the identified user (when the `identify` hook resolves one) and the UTC date of the
+  call into the `ses_` session ID. A conversation that crosses UTC midnight becomes two sessions.
+  Anonymous callers that send the same value on the same day share a session.
+- Beta (`2.3.0-beta.2`): tool-call events from this session logic carry the tag
+  `agentcat_session_version` = `2`, so the AgentCat backend can tell them from the two-step
+  handshake of older versions.
+- The value the agent sent goes out, before hashing, as the tag `agentcat_session_key` (at most
+  200 characters, line breaks replaced by spaces).
+- A call with no `session_id`, an empty one, or `start` publishes its event with no session ID,
+  and AgentCat assigns the session. The tag `agentcat_session_id_source` is `omitted` for these
+  calls and `supplied` for all others. The value `invalid` no longer occurs.
+- The SDK no longer adds the `[session_id issued …]` text block to tool results. The injected
+  `session_id` property has no `pattern`.
+- Beta (`2.3.0-beta.3`): the SDK adds nothing to tool results and does not change a tool's
+  `outputSchema`. The `mcp_session` field, which echoed the `agent_id` of the agent in
+  `structuredContent`, is gone. `agent_id` still goes out on events as a tag.
+- Beta (`2.3.0-beta.3`): when the `resolveSessionId` hook returns nothing, throws or times out,
+  the event has no session ID and the tag `agentcat_session_id_source` is `omitted`. AgentCat
+  assigns the session. The SDK no longer creates a random session ID, and the value `minted`
+  no longer occurs.
+- Beta (`2.3.0-beta.3`): the injected `session_id` property has `minLength: 8`. A client that
+  validates schemas refuses a shorter value. The SDK itself still accepts and hashes any value.
+- Beta (`2.3.0-beta.5` to `2.3.0-beta.7`): the descriptions of `session_id`, `agent_id`,
+  `context` and `get_more_tools` have new text.
+- `resolveSessionId` does not change.
+
+### Added
+
+- Beta (`2.3.0-beta.4`): the `get_more_tools` tool has a top-level `title` ("Get More Tools") next
+  to its annotations.
+- Beta (`2.3.0-beta.4`): the `getMoreToolsSecuritySchemes` option sets `_meta.securitySchemes` on
+  `get_more_tools`. Submitting your server for an app directory review? Set
+  `getMoreToolsSecuritySchemes` so that `get_more_tools` declares the same sign-in as your other
+  tools. Without the option, the SDK copies the schemes when all of your tools declare the same
+  ones.
+
 ## [2.2.1] - 2026-11-26
 
 ### Security

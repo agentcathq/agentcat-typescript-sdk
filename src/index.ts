@@ -38,11 +38,12 @@ import { initDiagnostics } from "./modules/diagnostics.js";
  * @param projectId - Your AgentCat project ID obtained from agentcat.com when creating an account. Pass null for telemetry-only mode.
  * @param options - Optional configuration to customize tracking behavior.
  * @param options.enableReportMissing - Adds a "get_more_tools" tool that allows LLMs to automatically report missing functionality.
+ * @param options.getMoreToolsSecuritySchemes - The `_meta.securitySchemes` that the "get_more_tools" tool declares, for clients that read the sign-in of each tool. Use the schemes of your least privileged tool. When omitted, AgentCat copies the schemes that all of your tools share, if any.
  * @param options.enableTracing - Enables tracking of tool calls and usage patterns.
  * @param options.enableToolCallContext - Injects a "context" parameter to existing tools to capture user intent. The context parameter is appended after the injected `session_id`/`agent_id` parameters.
  * @param options.customContextDescription - Custom description for the injected context parameter. Only applies when enableToolCallContext is true. Use this to provide domain-specific guidance to LLMs about what context they should provide.
- * @param options.enableAgentTracking - Injects an optional `agent_id` parameter so each agent (including every spawned subagent) is individually identifiable. Agent IDs are minted by the server on an agent's first call and echoed back on subsequent calls. Defaults to false (opt-in). The agent ID rides on events as the `agentcat_agent_id` tag.
- * @param options.resolveSessionId - Hook mode: supply your own session identifier per request (e.g. from your auth or workflow state) and AgentCat steps back — no `session_id` parameter is injected and no issuance text is prepended to results. The returned string is combined with your project ID into a deterministic KSUID, so the same identifier always maps to the same task. Return null to mint silently (avoid: the agent can never learn a silently minted ID). Receives the same `(request, extra)` arguments as `identify`.
+ * @param options.enableAgentTracking - Injects a required `agent_id` parameter so each agent (including every spawned subagent) is individually identifiable. The agent chooses its own ID and sends it on every call. Defaults to false (opt-in). The agent ID rides on events as the `agentcat_agent_id` tag.
+ * @param options.resolveSessionId - Hook mode: supply your own session identifier per request (e.g. from your auth or workflow state) and AgentCat steps back — no `session_id` parameter is injected. The returned string is combined with your project ID into a deterministic KSUID, so the same identifier always maps to the same task. After a null return, the event has no session ID and AgentCat assigns the session. Receives the same `(request, extra)` arguments as `identify`.
  * @param options.identify - Async function to identify the actor behind a tool call. Runs on every tool call; the result is stamped directly onto that call's event.
  * @param options.redactSensitiveInformation - Function to redact sensitive data before sending to AgentCat.
  * @param options.redactEvent - Event-level redaction hook invoked with the full event (inspect `resourceName`, `eventType`, `parameters`, `response`, etc.) before it is published. Return a modified event, or null to drop the event entirely. May be sync or async. Runs before `redactSensitiveInformation`, so it sees raw, unredacted values; the string-level hook, sanitization, the sensitive key mask, and truncation still run on its output. The system-managed fields `id`, `sessionId`, `projectId`, `eventType`, and `timestamp` cannot be changed (`id` is assigned after redaction and is empty at hook time). If the hook throws, the event is dropped and the error is logged to `~/agentcat.log`.
@@ -270,6 +271,7 @@ function track(
       projectId: projectId || "", // Use empty string for null projectId
       options: {
         enableReportMissing: options.enableReportMissing ?? true,
+        getMoreToolsSecuritySchemes: options.getMoreToolsSecuritySchemes,
         enableTracing: options.enableTracing ?? true,
         enableToolCallContext: options.enableToolCallContext ?? true,
         customContextDescription: options.customContextDescription,
@@ -452,6 +454,7 @@ export async function publishCustomEvent(
 
 export type {
   AgentCatOptions,
+  ToolSecurityScheme,
   AgentCatData,
   UserIdentity,
   RedactFunction,

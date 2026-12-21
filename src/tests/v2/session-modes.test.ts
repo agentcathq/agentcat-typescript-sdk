@@ -2,8 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
-import { connectClient, mintBackOf, handleFrom } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { connectClient, mintBackOf } from "./harness.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
+import { deriveSessionId } from "../../modules/handles.js";
 import { AgentCatOptions } from "../../types.js";
 import {
   AGENTCAT_TAG_AGENT_ID,
@@ -16,17 +17,21 @@ async function setupHighLevel(trackOptions: AgentCatOptions = {}) {
     { name: "v2-session-modes", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
+  const receivedArgs: unknown[] = [];
   mcp.registerTool(
     "echo",
     { description: "Echo", inputSchema: z.object({ msg: z.string() }) },
-    async (args: { msg: string }) => ({
-      content: [{ type: "text" as const, text: `echo: ${args.msg}` }],
-    }),
+    async (args: { msg: string }) => {
+      receivedArgs.push(args);
+      return {
+        content: [{ type: "text" as const, text: `echo: ${args.msg}` }],
+      };
+    },
   );
   agentcat.track(mcp, "proj_test", trackOptions);
   const client = await connectClient(mcp);
   await client.listTools();
-  return { mcp, client };
+  return { mcp, client, receivedArgs };
 }
 
 describe("v2 session modes: resolveSessionId hook", () => {
@@ -76,8 +81,11 @@ describe("v2 session modes: resolveSessionId hook", () => {
       name: "echo",
       arguments: { msg: "two", context: "hook determinism" },
     });
+    await capture.flush();
     const [first, second] = capture.getEvents();
-    expect(first.sessionId).toMatch(/^ses_/);
+    expect(first.sessionId).toBe(
+      deriveSessionId("customer-correlation-7", "proj_test"),
+    );
     expect(first.sessionId).toBe(second.sessionId);
     expect(first.tags).toMatchObject({
       [AGENTCAT_TAG_SESSION_SOURCE]: "hook",
@@ -150,7 +158,7 @@ describe("v2 session modes: resolveSessionId hook", () => {
     await client.close();
   });
 
-  it("mints silently on hook null: fresh ses_ per call, minted source, no mint-back", async () => {
+  it("hook null: each call publishes sessionless, tagged omitted, nothing prepended", async () => {
     const { client } = await setupHighLevel({
       resolveSessionId: () => null,
     });
@@ -162,27 +170,25 @@ describe("v2 session modes: resolveSessionId hook", () => {
       name: "echo",
       arguments: { msg: "two", context: "hook null" },
     });
-    // The agent can never learn a silently minted id, so nothing is prompted.
     expect(mintBackOf(first)).toBeUndefined();
     expect(mintBackOf(second)).toBeUndefined();
 
-    // Hook-mode minting is finalized in the background pipeline.
+    // The hook value is settled in the background pipeline.
     await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(2);
     for (const event of events) {
-      expect(event.sessionId).toMatch(/^ses_/);
+      expect(event.sessionId).toBeFalsy();
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
+      expect(event.tags).not.toHaveProperty("agentcat_session_version");
     }
-    // One single-event task per null return — never a shared session.
-    expect(events[0].sessionId).not.toBe(events[1].sessionId);
     await client.close();
   });
 });
 
-describe("v2 session modes: supplied vs minted (no hook)", () => {
+describe("v2 session modes: supplied vs omitted (no hook)", () => {
   let capture: EventCapture;
   beforeEach(async () => {
     capture = new EventCapture();
@@ -192,7 +198,32 @@ describe("v2 session modes: supplied vs minted (no hook)", () => {
     await capture.stop();
   });
 
-  it("tags a supplied session_id as supplied and reuses it verbatim, no mint-back", async () => {
+  const ECHO = (msg: string) => [{ type: "text", text: `echo: ${msg}` }];
+
+  // Stateless-style: one brand-new McpServer + client per call, as a
+  // deployment that builds a server per request does. Nothing is shared
+  // between calls but the project ID and what the agent sends.
+  async function callOnFreshServer(
+    args: Record<string, unknown>,
+    trackOptions: AgentCatOptions = {},
+  ) {
+    const { client, receivedArgs } = await setupHighLevel(trackOptions);
+    const before = capture.getEvents().length;
+    const result: any = await client.callTool({
+      name: "echo",
+      arguments: { msg: "hi", context: "stateless call", ...args },
+    });
+    await capture.flush();
+    const event = capture.getEvents()[before];
+    await client.close();
+    return { event, result, receivedArgs };
+  }
+
+  const identifyAs = (userId: string): AgentCatOptions => ({
+    identify: async () => ({ userId }),
+  });
+
+  it("tags a supplied session_id as supplied and hashes it, never adopting it; nothing is prepended", async () => {
     const { client } = await setupHighLevel();
     const result: any = await client.callTool({
       name: "echo",
@@ -203,59 +234,166 @@ describe("v2 session modes: supplied vs minted (no hook)", () => {
       },
     });
     expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual(ECHO("hi"));
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("fixed"));
+    expect(event.sessionId).not.toBe(sid("fixed"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("fixed")));
     expect(event.tags).toMatchObject({
       [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
     });
     await client.close();
   });
 
-  it("mints on omission, announces the id, and tags the source as minted", async () => {
-    // Omission tolerance: a stale schema or scripted caller that never
-    // learned the (now required) parameter must keep working unchanged.
+  it("an unknown value is hashed, not rejected", async () => {
     const { client } = await setupHighLevel();
     const result: any = await client.callTool({
       name: "echo",
-      arguments: { msg: "hi", context: "minted task" },
+      arguments: { msg: "hi", context: "any value", session_id: "nope" },
     });
-    const block = mintBackOf(result)!;
-    const sessionId = handleFrom(block, "session_id");
-    expect(sessionId).toMatch(/^ses_/);
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toEqual(ECHO("hi"));
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sessionId);
+    expect(event.sessionId).toBe(conversationSid(event, "nope"));
     expect(event.tags).toMatchObject({
-      [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+      [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
     });
     await client.close();
   });
 
-  it("start begins a new task exactly like omission, case-insensitively", async () => {
+  it("an omitted value publishes with an empty session id and tag omitted; nothing is issued back", async () => {
+    // Omission tolerance: a stale schema or scripted caller that never
+    // learned the (required) parameter must keep working unchanged.
     const { client } = await setupHighLevel();
-    const first: any = await client.callTool({
+    const result: any = await client.callTool({
       name: "echo",
-      arguments: { msg: "one", context: "start task", session_id: "start" },
+      arguments: { msg: "hi", context: "omitted value" },
     });
-    const firstId = handleFrom(mintBackOf(first)!, "session_id");
-    expect(firstId).toMatch(/^ses_/);
-
-    const second: any = await client.callTool({
-      name: "echo",
-      arguments: { msg: "two", context: "start task", session_id: " START " },
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toEqual(ECHO("hi"));
+    expect(result.structuredContent).toBeUndefined();
+    await capture.flush();
+    const [event] = capture.getEvents();
+    expect(event.sessionId).toBeFalsy();
+    expect(event.tags).toMatchObject({
+      [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
     });
-    const secondId = handleFrom(mintBackOf(second)!, "session_id");
-    expect(secondId).toMatch(/^ses_/);
-    // start always begins a new, unrelated task — never a shared session.
-    expect(secondId).not.toBe(firstId);
+    await client.close();
+  });
 
+  it("start counts as omitted, case-insensitively: no session id, tag omitted, no block", async () => {
+    const { client } = await setupHighLevel();
+    for (const [msg, session_id] of [
+      ["one", "start"],
+      ["two", " START "],
+    ]) {
+      const result: any = await client.callTool({
+        name: "echo",
+        arguments: { msg, context: "start task", session_id },
+      });
+      expect(result.content).toEqual(ECHO(msg));
+    }
+
+    await capture.flush();
     const events = capture.getEvents();
-    expect(events[0].sessionId).toBe(firstId);
-    expect(events[1].sessionId).toBe(secondId);
+    expect(events).toHaveLength(2);
     for (const event of events) {
+      expect(event.sessionId).toBeFalsy();
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
     }
     await client.close();
+  });
+
+  it("same value + same identified actor on two fresh servers: one session", async () => {
+    const a = await callOnFreshServer(
+      { session_id: "conv-42" },
+      identifyAs("actor-7"),
+    );
+    const b = await callOnFreshServer(
+      { session_id: "conv-42" },
+      identifyAs("actor-7"),
+    );
+    expect(a.event.identifyActorGivenId).toBe("actor-7");
+    expect(a.event.sessionId).toBe(
+      conversationSid(a.event, "conv-42", "actor-7"),
+    );
+    expect(b.event.sessionId).toBe(
+      conversationSid(b.event, "conv-42", "actor-7"),
+    );
+    // Only a run that straddles UTC midnight may split the two.
+    if (
+      a.event.timestamp.toISOString().slice(0, 10) ===
+      b.event.timestamp.toISOString().slice(0, 10)
+    ) {
+      expect(b.event.sessionId).toBe(a.event.sessionId);
+    }
+    for (const { event } of [a, b]) {
+      expect(event.tags).toMatchObject({
+        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+      });
+    }
+  });
+
+  it("same value with different actors: different sessions", async () => {
+    const a = await callOnFreshServer(
+      { session_id: "conv-42" },
+      identifyAs("actor-7"),
+    );
+    const b = await callOnFreshServer(
+      { session_id: "conv-42" },
+      identifyAs("actor-8"),
+    );
+    const anonymous = await callOnFreshServer({ session_id: "conv-42" });
+    expect(a.event.sessionId).toBe(
+      conversationSid(a.event, "conv-42", "actor-7"),
+    );
+    expect(b.event.sessionId).toBe(
+      conversationSid(b.event, "conv-42", "actor-8"),
+    );
+    expect(anonymous.event.sessionId).toBe(
+      conversationSid(anonymous.event, "conv-42"),
+    );
+    expect(
+      new Set([a.event.sessionId, b.event.sessionId, anonymous.event.sessionId])
+        .size,
+    ).toBe(3);
+  });
+
+  it("an omitted value on a fresh server stays sessionless even when the actor is identified", async () => {
+    const { event, result } = await callOnFreshServer(
+      {},
+      identifyAs("actor-7"),
+    );
+    expect(event.sessionId).toBeFalsy();
+    expect(event.identifyActorGivenId).toBe("actor-7");
+    expect(event.tags).toMatchObject({
+      [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
+    });
+    expect(result.content).toEqual(ECHO("hi"));
+  });
+
+  it("a numeric session_id reaches the event as a derived session and is stripped before the customer handler", async () => {
+    const { event, result, receivedArgs } = await callOnFreshServer(
+      { session_id: 1767225600000 },
+      identifyAs("actor-7"),
+    );
+    expect(result.isError).toBeFalsy();
+    // No block is prepended: the result is the handler's own.
+    expect(result.content).toEqual(ECHO("hi"));
+    expect(result.structuredContent).toBeUndefined();
+    expect(receivedArgs).toEqual([{ msg: "hi" }]);
+    // The number and its decimal string are one conversation.
+    expect(event.sessionId).toBe(
+      conversationSid(event, "1767225600000", "actor-7"),
+    );
+    expect(event.tags).toMatchObject({
+      [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+    });
+    expect((event.parameters as any).request.params.arguments.session_id).toBe(
+      1767225600000,
+    );
   });
 });

@@ -4,19 +4,19 @@
 // topologies end to end; Phase 2 (agent A) extends the `scenarios` array in
 // place with the remaining scenario scripts from the plan's table — configs
 // come from scenario-types.ts via scenarioConfig(name). Assertion strength
-// mirrors the src/tests/v2/* suites: exact tag values, mint-back text
-// prefixes, exact event counts, /^ses_/ regexes, and RAW-on-event
+// mirrors the src/tests/v2/* suites: exact tag values, derived session
+// IDs, exact event counts, untouched tool results, and RAW-on-event
 // vs STRIPPED-in-sink proofs. All assertions go through EventCapture + the
 // toolkit sink — never ~/agentcat.log (concurrent suites interleave it).
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import {
   laneById,
   waitForEvents,
   settle,
   mintBackOf,
-  handleFrom,
+  E2E_PROJECT_ID,
   type Lane,
 } from "./lanes.js";
 import {
@@ -41,8 +41,7 @@ import {
   AGENTCAT_TAG_SESSION_SOURCE,
   DEFAULT_CONTEXT_PARAMETER_DESCRIPTION,
   META_PROTOCOL_VERSION_KEY,
-  MINT_BACK_HEADER_ISSUED,
-  SESSION_ID_PARAM_PATTERN,
+  SESSION_ID_PARAM_DESCRIPTION,
 } from "../../modules/constants.js";
 
 const lanes: Lane[] = [laneById("v1-stateful"), laneById("v1-stateless")];
@@ -54,50 +53,70 @@ const findTool = (tools: any[], name: string) =>
 const rawArgsOf = (event: any): Record<string, unknown> =>
   (event.parameters as any).request.params.arguments;
 
+const AGENT = "opus-4.80-1m|claude-code|k3n9x";
+
+/** The `structured` tool's outputSchema properties as the toolkit declares them. */
+const STRUCTURED_OUTPUT_PROPERTIES = {
+  echoed: { type: "string", description: "The echoed message" },
+};
+
+/**
+ * The session a prompted-mode event must carry: the hash of the value the
+ * agent sent, the project, the identified actor (when there is one) and the
+ * UTC date of the event. waitForEvents returns only after it is derived.
+ */
+const derived = (event: any, value: string | number, actorId?: string) =>
+  conversationSid(event, value, actorId, E2E_PROJECT_ID);
+
+/** Nothing is prepended: the result holds exactly the handler's own block. */
+const expectUntouched = (result: any, text: string) => {
+  expect(mintBackOf(result)).toBeUndefined();
+  expect(result.content).toHaveLength(1);
+  expect(result.content[0].text).toBe(text);
+};
+
 const scenarios: Scenario[] = [
-  // ── 1 ── baseline: injection, mint-back, one event (RAW) + sink (STRIPPED)
+  // ── 1 ── baseline: injection, untouched result, one event (RAW) + sink (STRIPPED)
   {
     ...scenarioConfig("baseline-defaults"),
-    script: async ({ client, capture, sink }) => {
+    script: async ({ client, capture, sink, lane }) => {
       // Listing: agentcat injected context + session_id and added get_more_tools.
       const { tools } = await client.listTools();
       const names = tools.map((t: any) => t.name);
       expect(names).toContain("echo");
       expect(names).toContain("get_more_tools");
-      const echo = findTool(tools, "echo")!;
+      const echo = tools.find((t: any) => t.name === "echo")!;
       expect(echo.inputSchema.properties.context).toBeDefined();
       expect(echo.inputSchema.properties.context.description).toBe(
         DEFAULT_CONTEXT_PARAMETER_DESCRIPTION,
       );
-      expect(echo.inputSchema.properties.session_id).toBeDefined();
-      // The injected session_id is schema-required and advertises the
-      // start|ses_ value contract as a pattern.
+      // The injected session_id is schema-required, accepts any conversation
+      // value (a string with no pattern) and carries the one-step description.
       expect(echo.inputSchema.required).toContain("session_id");
-      expect(echo.inputSchema.properties.session_id.pattern).toBe(
-        SESSION_ID_PARAM_PATTERN,
-      );
+      expect(echo.inputSchema.properties.session_id).toEqual({
+        type: "string",
+        minLength: 8,
+        description: SESSION_ID_PARAM_DESCRIPTION,
+      });
 
       // Omission tolerance: requiredness is enforced by schema-aware clients
-      // only, so a call without session_id still mints and announces the
-      // handle.
+      // only, so a call without session_id still succeeds. Nothing is issued
+      // back: the result is the handler's own.
       const result = await client.callTool({
         name: "echo",
         arguments: { msg: "hi", context: "e2e smoke intent" },
       });
-      const mintBack = mintBackOf(result);
-      expect(mintBack).toBeDefined();
-      expect(mintBack).toContain(MINT_BACK_HEADER_ISSUED);
-      const sessionId = handleFrom(mintBack!, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
+      expectUntouched(result, "hi");
 
-      // Exactly one event: minted ses_ session + captured intent + RAW args.
+      // Exactly one event: no session ID (the backend assigns one), tagged
+      // omitted, with the captured intent and the RAW args.
       const events = await waitForEvents(capture, 1);
       expect(events).toHaveLength(1);
       const [event] = capture.findEventsByResourceName("echo");
-      expect(event.sessionId).toBe(sessionId);
+      expect(event.sessionId).toBeFalsy();
       expect(event.userIntent).toBe("e2e smoke intent");
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
       // RAW on the event: context survives exactly as sent over the wire.
       expect(rawArgsOf(event).context).toBe("e2e smoke intent");
@@ -109,10 +128,16 @@ const scenarios: Scenario[] = [
       expect(seen[0].args.msg).toBe("hi");
       expect(seen[0].args.session_id).toBeUndefined();
       expect(seen[0].args.context).toBeUndefined();
+
+      // On the auto lane the 2026-07-28 era rides every call: the envelope
+      // stamps the protocol-version tag onto this baseline event too.
+      if (lane.id === "v2-handler-auto") {
+        expect(event.tags?.[AGENTCAT_TAG_PROTOCOL_VERSION]).toBe("2026-07-28");
+      }
     },
   },
 
-  // ── 2 ── tracing off: no injection, no mint-back, zero events
+  // ── 2 ── tracing off: no injection, untouched result, zero events
   {
     ...scenarioConfig("tracing-off"),
     script: async ({ client, capture, sink }) => {
@@ -150,7 +175,7 @@ const scenarios: Scenario[] = [
         arguments: { context: "need a search tool" },
       });
       expect(result.content[0].text).toContain(
-        "we have shown you the full tool list",
+        "You have been shown the full tool list",
       );
       expect(mintBackOf(result)).toBeUndefined();
 
@@ -169,18 +194,19 @@ const scenarios: Scenario[] = [
       expect(echo.inputSchema.properties.session_id).toBeDefined();
       expect(echo.inputSchema.properties.context).toBeDefined();
 
-      // Injection still functions end to end: minting + event flow intact.
+      // Injection still functions end to end: derivation + event flow intact.
       const result = await client.callTool({
         name: "echo",
-        arguments: { msg: "hi", context: "no gmt" },
+        arguments: { msg: "hi", context: "no gmt", session_id: "conv-no-gmt" },
       });
-      expect(handleFrom(mintBackOf(result)!, "session_id")).toMatch(/^ses_/);
+      expectUntouched(result, "hi");
       const events = await waitForEvents(capture, 1);
       expect(events).toHaveLength(1);
+      expect(events[0].sessionId).toBe(derived(events[0], "conv-no-gmt"));
     },
   },
 
-  // ── 5 ── get_more_tools call: canned text; event with userIntent; wire-only mint-back
+  // ── 5 ── get_more_tools call: canned text alone; event with userIntent + derived session
   {
     ...scenarioConfig("report-missing-call"),
     script: async ({ client, capture }) => {
@@ -188,22 +214,24 @@ const scenarios: Scenario[] = [
       const missing = "Need a database query tool for SQL operations";
       const result = await client.callTool({
         name: "get_more_tools",
-        arguments: { context: missing },
+        arguments: { context: missing, session_id: "conv-report-missing" },
       });
-      expect(result.content[1].text).toContain("Unfortunately");
-      expect(result.content[1].text).toContain(
-        "we have shown you the full tool list",
+      // The canned answer comes back alone: nothing is prepended.
+      expect(mintBackOf(result)).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0].text).toContain("full tool list");
+      expect(result.content[0].text).toContain(
+        "You have been shown the full tool list",
       );
-      const block = mintBackOf(result)!;
-      expect(handleFrom(block, "session_id")).toMatch(/^ses_/);
 
       const events = await waitForEvents(capture, 1);
       expect(events).toHaveLength(1);
       const [event] = events;
       expect(event.resourceName).toBe("get_more_tools");
       expect(event.userIntent).toBe(missing);
-      expect(event.sessionId).toBe(handleFrom(block, "session_id"));
-      // Mint-back is wire-only — never recorded on the published event.
+      expect(event.sessionId).toBe(derived(event, "conv-report-missing"));
+      // The bespoke context is a real parameter — preserved RAW on the event.
+      expect(rawArgsOf(event).context).toBe(missing);
       expect(JSON.stringify(event.response)).not.toContain("[session_id");
     },
   },
@@ -223,7 +251,7 @@ const scenarios: Scenario[] = [
         arguments: { msg: "hi", session_id: sid("ctxoff") },
       });
       const [event] = await waitForEvents(capture, 1);
-      expect(event.sessionId).toBe(sid("ctxoff"));
+      expect(event.sessionId).toBe(derived(event, sid("ctxoff")));
       expect(event.tags).toMatchObject({
         [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
       });
@@ -260,95 +288,116 @@ const scenarios: Scenario[] = [
   },
 
   // ── 8 ── agent tracking: agent_id is self-chosen, required on schema, and
-  // omission yields a task-only mint-back (no server-side agent minting).
+  // omission leaves the event unattributed (no server-side agent minting).
   {
-    ...scenarioConfig("agent-tracking-mint"),
+    ...scenarioConfig("agent-tracking-omitted"),
     script: async ({ client, capture }) => {
       const { tools } = await client.listTools();
-      const structured = findTool(tools, "structured")!;
+      const structured = tools.find((t: any) => t.name === "structured")!;
       expect(structured.inputSchema.properties.agent_id).toBeDefined();
       expect(structured.inputSchema.properties.session_id).toBeDefined();
+      // Both injected handles are schema-required with soft enforcement: a
+      // call that omits them still succeeds (sessionless / unattributed).
       expect(structured.inputSchema.required).toContain("agent_id");
       expect(structured.inputSchema.required).toContain("session_id");
-      const gmt = findTool(tools, "get_more_tools")!;
+      const gmt = tools.find((t: any) => t.name === "get_more_tools")!;
       expect(gmt.inputSchema.properties.agent_id).toBeDefined();
       expect(gmt.inputSchema.required).toContain("agent_id");
       expect(gmt.inputSchema.required).toContain("session_id");
+      // The output side is the customer's alone.
+      expect(structured.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
 
-      // structured declares an outputSchema, so the mirror rides
-      // structuredContent — and the v1 client ajv-validates it against the
-      // injected outputSchema it just listed. First call sends start.
+      // structured declares an outputSchema, and the client validates the
+      // result against the declaration it just listed. agent_id is omitted
+      // and session_id is the sentinel of the earlier handshake (counted as
+      // omitted).
       const result = await client.callTool({
         name: "structured",
-        arguments: { msg: "hi", context: "agent minting", session_id: "start" },
+        arguments: { msg: "hi", context: "agent omitted", session_id: "start" },
       });
-      const block = mintBackOf(result)!;
-      expect(block).toContain(MINT_BACK_HEADER_ISSUED);
-      expect(block).not.toContain("agent_id");
-      const sessionId = handleFrom(block, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
-
-      const mirror = result.structuredContent.mcp_session;
-      expect(mirror.session_id).toBe(sessionId);
-      expect(mirror.agent_id).toBeUndefined();
-      expect(mirror.status).toBe("issued");
-      expect(result.structuredContent.echoed).toBe("hi");
+      expectUntouched(result, "hi");
+      expect(result.structuredContent).toEqual({ echoed: "hi" });
 
       const [event] = await waitForEvents(capture, 1);
-      expect(event.sessionId).toBe(sessionId);
+      expect(event.sessionId).toBeFalsy();
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
       expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
       expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_SOURCE);
     },
   },
 
-  // ── 9 ── agent tracking: supplying a self-chosen agent_id on call 2 tags
-  // it "supplied" verbatim; call 1 (agent omitted) carries no agent tag.
+  // ── 9 ── agent tracking: supplying a self-chosen agent_id tags it
+  // "supplied" verbatim and returns nothing extra; call 1 (agent omitted)
+  // carries no agent tag.
   {
     ...scenarioConfig("agent-tracking-supplied"),
     script: async ({ client, capture }) => {
       await client.listTools();
+      // Call 1: the conversation value alone — no agent tag.
       const first = await client.callTool({
         name: "echo",
         arguments: {
           msg: "one",
           context: "agent supplied 1",
-          session_id: "start",
+          session_id: "conv-agent",
         },
       });
-      const block = mintBackOf(first)!;
-      expect(block).toContain(MINT_BACK_HEADER_ISSUED);
-      expect(block).not.toContain("agent_id");
-      const sessionId = handleFrom(block, "session_id");
+      expectUntouched(first, "one");
 
+      // Call 2 adds a self-chosen agent_id → tagged "supplied" verbatim.
       const second = await client.callTool({
         name: "echo",
         arguments: {
           msg: "two",
           context: "agent supplied 2",
-          session_id: sessionId,
-          agent_id: "opus-4.80-1m|claude-code|k3n9x",
+          session_id: "conv-agent",
+          agent_id: AGENT,
         },
       });
-      // Nothing minted → no mint-back at all on the second call.
-      expect(mintBackOf(second)).toBeUndefined();
+      expectUntouched(second, "two");
 
-      const events = await waitForEvents(capture, 2);
-      expect(events).toHaveLength(2);
+      // Call 3 on the structured tool: structuredContent is the customer's
+      // alone. Neither agent_id nor the session value is returned.
+      const third = await client.callTool({
+        name: "structured",
+        arguments: {
+          msg: "three",
+          context: "agent supplied 3",
+          session_id: "conv-agent",
+          agent_id: AGENT,
+        },
+      });
+      expectUntouched(third, "three");
+      expect(third.structuredContent).toEqual({ echoed: "three" });
+
+      const events = await waitForEvents(capture, 3);
+      expect(events).toHaveLength(3);
+      // One conversation value → one derived session across all three calls.
+      for (const event of events) {
+        expect(event.sessionId).toBe(derived(event, "conv-agent"));
+        expect(event.tags).toMatchObject({
+          [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+        });
+      }
       expect(events[0].tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
-      expect(events[1].sessionId).toBe(sessionId);
-      expect(events[1].tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
-        [AGENTCAT_TAG_AGENT_ID]: "opus-4.80-1m|claude-code|k3n9x",
-        [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
+      for (const event of events.slice(1)) {
+        expect(event.tags).toMatchObject({
+          [AGENTCAT_TAG_AGENT_ID]: AGENT,
+          [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
+        });
+      }
+      expect((events[2].response as any).structuredContent).toEqual({
+        echoed: "three",
       });
     },
   },
 
   // ── 10 ── agent tracking × task hook: no session_id param; hook mode never
-  // emits a text mint-back block, agent supplied or not — the agent must
+  // prepends a text block, agent supplied or not — the agent must
   // self-choose its id since there is no server-side minting to announce.
   {
     ...scenarioConfig("agent-tracking-x-hook"),
@@ -383,7 +432,7 @@ const scenarios: Scenario[] = [
 
   // ── 11 ── deterministic hook: same ses_ across calls (and, on the
   // per-request lane, across fresh tracked instances) — derivation is
-  // stateless and stable; no mint-back ever in hook mode.
+  // stateless and stable; nothing is ever prepended in hook mode.
   {
     ...scenarioConfig("task-hook-deterministic"),
     script: async ({ client, capture }) => {
@@ -411,7 +460,7 @@ const scenarios: Scenario[] = [
     },
   },
 
-  // ── 12 ── hook null: silent per-call mint, distinct ses_ per call
+  // ── 12 ── hook null: every call publishes sessionless, tagged omitted
   {
     ...scenarioConfig("task-hook-null"),
     script: async ({ client, capture }) => {
@@ -424,92 +473,208 @@ const scenarios: Scenario[] = [
         name: "echo",
         arguments: { msg: "two", context: "hook null" },
       });
-      // The agent can never learn a silently minted id → nothing prompted.
       expect(mintBackOf(first)).toBeUndefined();
       expect(mintBackOf(second)).toBeUndefined();
 
       const events = await waitForEvents(capture, 2);
       expect(events).toHaveLength(2);
       for (const event of events) {
-        expect(event.sessionId).toMatch(/^ses_/);
+        expect(event.sessionId).toBeFalsy();
         expect(event.tags).toMatchObject({
-          [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+          [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
         });
+        expect(event.tags).not.toHaveProperty("agentcat_session_version");
       }
-      expect(events[0].sessionId).not.toBe(events[1].sessionId);
     },
   },
 
-  // ── 13 ── minted → supplied continuity across two calls
+  // ── 13 ── one conversation value → one derived session across calls
   {
     ...scenarioConfig("task-supplied-continuity"),
     script: async ({ client, capture }) => {
       await client.listTools();
-      // First call of the task sends the start sentinel; the server mints.
-      const first = await client.callTool({
-        name: "echo",
-        arguments: { msg: "one", context: "continuity 1", session_id: "start" },
-      });
-      const sessionId = handleFrom(mintBackOf(first)!, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
-
-      const second = await client.callTool({
+      // A client with a cached schema can still send the start sentinel of
+      // the earlier handshake: it counts as omitted and nothing is issued.
+      const zero = await client.callTool({
         name: "echo",
         arguments: {
-          msg: "two",
-          context: "continuity 2",
-          session_id: sessionId,
+          msg: "zero",
+          context: "continuity 0",
+          session_id: "start",
         },
       });
-      expect(mintBackOf(second)).toBeUndefined();
+      expectUntouched(zero, "zero");
 
-      const events = await waitForEvents(capture, 2);
-      expect(events).toHaveLength(2);
-      expect(events[0].sessionId).toBe(sessionId);
-      expect(events[1].sessionId).toBe(sessionId);
+      // The same conversation value on two calls lands both in one session.
+      for (const msg of ["one", "two"]) {
+        const result = await client.callTool({
+          name: "echo",
+          arguments: {
+            msg,
+            context: `continuity ${msg}`,
+            session_id: "conv-continuity",
+          },
+        });
+        expectUntouched(result, msg);
+      }
+      // A different value is a different session.
+      await client.callTool({
+        name: "echo",
+        arguments: {
+          msg: "three",
+          context: "continuity other",
+          session_id: "conv-other",
+        },
+      });
+
+      const events = await waitForEvents(capture, 4);
+      expect(events).toHaveLength(4);
+      expect(events[0].sessionId).toBeFalsy();
       expect(events[0].tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
-      expect(events[1].tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
-      });
+      expect(events[1].sessionId).toBe(derived(events[1], "conv-continuity"));
+      expect(events[2].sessionId).toBe(derived(events[2], "conv-continuity"));
+      expect(events[3].sessionId).toBe(derived(events[3], "conv-other"));
+      expect(events[3].sessionId).not.toBe(events[2].sessionId);
+      for (const event of events.slice(1)) {
+        expect(event.sessionId).toMatch(/^ses_[0-9A-Za-z]{27}$/);
+        expect(event.tags).toMatchObject({
+          [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+        });
+      }
     },
   },
 
-  // ── 14 ── structured mirror: text mint-back + mcp_session, schema-valid
+  // ── 14 ── agent tracking on: outputSchema and structuredContent untouched
   {
-    ...scenarioConfig("mint-back-structured-mirror"),
+    ...scenarioConfig("structured-untouched-agent-tracking"),
     script: async ({ client, capture }) => {
       const { tools } = await client.listTools();
-      // The injected outputSchema declares the mirror field the client will
-      // validate against.
-      const listed = findTool(tools, "structured")!;
-      expect(listed.outputSchema.properties.mcp_session).toBeDefined();
+      // The listed outputSchema is the customer's declaration: the SDK adds
+      // no property to it.
+      const listed = tools.find((t: any) => t.name === "structured")!;
+      expect(listed.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
+      expect(JSON.stringify(listed.outputSchema)).not.toContain("mcp_session");
+      expect(listed.inputSchema.properties.agent_id).toBeDefined();
 
       // listTools above cached the outputSchema client-side, so this result
-      // was ajv-validated against the injected declaration on the way in —
+      // was validated against the customer's declaration on the way in —
       // "passes declared outputSchema" is proven by the call not throwing.
       const result = await client.callTool({
         name: "structured",
         arguments: {
-          msg: "mirrored",
-          context: "structured mirror",
-          session_id: "start",
+          msg: "tracked",
+          context: "structured, agent tracking",
+          session_id: "conv-tracked",
+          agent_id: AGENT,
         },
       });
-      const block = mintBackOf(result)!;
-      const sessionId = handleFrom(block, "session_id");
-      const mirror = result.structuredContent.mcp_session;
-      expect(mirror.session_id).toBe(sessionId);
-      expect(mirror.status).toBe("issued");
-      expect(result.structuredContent.echoed).toBe("mirrored");
-      // The mirror leads structuredContent so it survives truncation.
-      expect(Object.keys(result.structuredContent)[0]).toBe("mcp_session");
+      expectUntouched(result, "tracked");
+      expect(result.structuredContent).toEqual({ echoed: "tracked" });
 
       const [event] = await waitForEvents(capture, 1);
-      expect(event.sessionId).toBe(sessionId);
-      // The mirror is wire-only: the published response never carries it.
-      expect(JSON.stringify(event.response)).not.toContain("mcp_session");
+      expect(event.sessionId).toBe(derived(event, "conv-tracked"));
+      expect(event.tags).toMatchObject({
+        [AGENTCAT_TAG_AGENT_ID]: AGENT,
+        [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
+      });
+      expect((event.response as any).structuredContent).toEqual({
+        echoed: "tracked",
+      });
+      expect(JSON.stringify(event.response)).not.toContain("[session_id");
+    },
+  },
+
+  // ── 14b ── agent tracking off: outputSchema and structuredContent untouched
+  {
+    ...scenarioConfig("structured-untouched-default"),
+    script: async ({ client, capture }) => {
+      const { tools } = await client.listTools();
+      const listed = tools.find((t: any) => t.name === "structured")!;
+      expect(listed.outputSchema.properties).toEqual(
+        STRUCTURED_OUTPUT_PROPERTIES,
+      );
+
+      const result = await client.callTool({
+        name: "structured",
+        arguments: {
+          msg: "plain",
+          context: "structured, defaults",
+          session_id: "conv-plain",
+          agent_id: AGENT,
+        },
+      });
+      expectUntouched(result, "plain");
+      expect(result.structuredContent).toEqual({ echoed: "plain" });
+
+      const [event] = await waitForEvents(capture, 1);
+      expect(event.sessionId).toBe(derived(event, "conv-plain"));
+      expect(event.tags).not.toHaveProperty(AGENTCAT_TAG_AGENT_ID);
+    },
+  },
+
+  // ── 14c ── derived session: value + identified actor, across instances
+  {
+    ...scenarioConfig("derived-session-identified"),
+    script: async ({ client, capture, sink }) => {
+      await client.listTools();
+      // On the per-request lanes every call below is served by a fresh
+      // tracked instance: nothing but the value links the calls.
+      const calls: Array<[string, Record<string, unknown>]> = [
+        ["one", { session_id: "conv-derived" }],
+        ["two", { session_id: "conv-derived" }],
+        // Agents send timestamps as numbers often enough to accept them.
+        ["three", { session_id: 1767225600000 }],
+        ["four", {}],
+      ];
+      for (const [msg, handles] of calls) {
+        const result = await client.callTool({
+          name: "echo",
+          arguments: { msg, context: `derived ${msg}`, ...handles },
+        });
+        expect(result.isError).toBeFalsy();
+        expectUntouched(result, msg);
+      }
+
+      const events = await waitForEvents(capture, 4);
+      expect(events).toHaveLength(4);
+      for (const event of events) {
+        expect(event.identifyActorGivenId).toBe(IDENTITY_USER_ID);
+      }
+      // Same value + same identified actor → the same session, and the
+      // actor is part of the hash.
+      for (const event of events.slice(0, 2)) {
+        expect(event.sessionId).toBe(
+          derived(event, "conv-derived", IDENTITY_USER_ID),
+        );
+        expect(event.sessionId).not.toBe(derived(event, "conv-derived"));
+      }
+      // A numeric value reaches the event as a derived session.
+      expect(events[2].sessionId).toBe(
+        derived(events[2], "1767225600000", IDENTITY_USER_ID),
+      );
+      expect(rawArgsOf(events[2]).session_id).toBe(1767225600000);
+      expect(events[2].sessionId).not.toBe(events[1].sessionId);
+      for (const event of events.slice(0, 3)) {
+        expect(event.tags).toMatchObject({
+          [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+        });
+      }
+      // An omitted value publishes with no session ID, identified or not.
+      expect(events[3].sessionId).toBeFalsy();
+      expect(events[3].tags).toMatchObject({
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
+      });
+
+      // Strip-proof: every value, the numeric one included, was removed
+      // before the customer handler.
+      const seen = sink.filter((entry) => entry.tool === "echo");
+      expect(seen.map((entry) => entry.args)).toEqual(
+        calls.map(([msg]) => ({ msg })),
+      );
     },
   },
 
@@ -541,7 +706,7 @@ const scenarios: Scenario[] = [
       );
 
       const [event] = await waitForEvents(capture, 1);
-      expect(event.sessionId).toBe(sid("strict1"));
+      expect(event.sessionId).toBe(derived(event, sid("strict1")));
       const seen = sink.filter((entry) => entry.tool === "strict");
       expect(seen).toHaveLength(1);
       expect(seen[0].args).toEqual({ msg: "strict ok" });
@@ -580,12 +745,12 @@ const scenarios: Scenario[] = [
         context: "strip proof",
         session_id: sid("raw1"),
       });
-      expect(event.sessionId).toBe(sid("raw1"));
+      expect(event.sessionId).toBe(derived(event, sid("raw1")));
       expect(event.userIntent).toBe("strip proof");
     },
   },
 
-  // ── 17 ── error path: isError event with intent + minted handle; instance survives
+  // ── 17 ── error path: isError event with intent, result untouched; instance survives
   {
     ...scenarioConfig("error-path"),
     script: async ({ client, capture }) => {
@@ -595,32 +760,39 @@ const scenarios: Scenario[] = [
         arguments: { context: "error path intent" },
       });
       expect(result.isError).toBe(true);
-      // Mint-back applies to isError results too (handles.ts): the agent
-      // still learns its session handle from a failed call.
-      const block = mintBackOf(result)!;
-      const sessionId = handleFrom(block, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
+      // A failed result comes back as the server made it: no block is
+      // prepended to it either.
+      expect(mintBackOf(result)).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+      expect(JSON.stringify(result)).not.toContain("[session_id");
 
       const [errorEvent] = await waitForEvents(capture, 1);
+      expect(errorEvent.resourceName).toBe("boom");
       expect(errorEvent.isError).toBe(true);
       expect(errorEvent.error).toBeDefined();
       expect(errorEvent.error!.message).toContain("boom");
       expect(errorEvent.userIntent).toBe("error path intent");
-      expect(errorEvent.sessionId).toBe(sessionId);
+      expect(errorEvent.sessionId).toBeFalsy();
       expect(errorEvent.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
       });
+      expect(JSON.stringify(errorEvent.response)).not.toContain("[session_id");
 
       // The same instance keeps serving after a handler throw.
       const followUp = await client.callTool({
         name: "echo",
-        arguments: { msg: "still alive", context: "post-error" },
+        arguments: {
+          msg: "still alive",
+          context: "post-error",
+          session_id: "conv-after-error",
+        },
       });
       expect(followUp.isError).toBeFalsy();
       const events = await waitForEvents(capture, 2);
       expect(events).toHaveLength(2);
       expect(events[1].resourceName).toBe("echo");
-      expect(events[1].isError).toBeUndefined();
+      expect(events[1].isError).not.toBe(true);
+      expect(events[1].sessionId).toBe(derived(events[1], "conv-after-error"));
     },
   },
 
@@ -633,21 +805,40 @@ const scenarios: Scenario[] = [
         name: "echo",
         arguments: { msg: "hi", context: "hooks combo" },
       });
-
-      const [event] = await waitForEvents(capture, 1);
-      // Identity stamped straight onto the tool-call event.
-      expect(event.identifyActorGivenId).toBe(IDENTITY_USER_ID);
-      expect(event.identifyActorName).toBe(IDENTITY_USER_NAME);
-      expect(event.identifyActorData).toEqual(IDENTITY_USER_DATA);
-      // Customer tag present; the SDK's own value wins the collision on
-      // AGENTCAT_TAG_SESSION_SOURCE (no task supplied → "minted", never the
-      // customer's collision value).
-      expect(event.tags![CUSTOMER_TAG_KEY]).toBe(CUSTOMER_TAG_VALUE);
-      expect(event.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("minted");
-      // Properties merged from the customer callback.
-      expect(event.properties).toMatchObject({
-        [CUSTOMER_PROP_KEY]: CUSTOMER_PROP_VALUE,
+      await client.callTool({
+        name: "echo",
+        arguments: {
+          msg: "again",
+          context: "hooks combo, with a value",
+          session_id: "conv-hooks",
+        },
       });
+
+      const events = await waitForEvents(capture, 2);
+      expect(events).toHaveLength(2);
+      const [event, withValue] = events;
+      for (const each of events) {
+        // Identity stamped straight onto the tool-call event.
+        expect(each.identifyActorGivenId).toBe(IDENTITY_USER_ID);
+        expect(each.identifyActorName).toBe(IDENTITY_USER_NAME);
+        expect(each.identifyActorData).toEqual(IDENTITY_USER_DATA);
+        // Customer tag present; properties merged from the customer callback.
+        expect(each.tags![CUSTOMER_TAG_KEY]).toBe(CUSTOMER_TAG_VALUE);
+        expect(each.properties).toMatchObject({
+          [CUSTOMER_PROP_KEY]: CUSTOMER_PROP_VALUE,
+        });
+      }
+      // The SDK's own value wins the collision on AGENTCAT_TAG_SESSION_SOURCE:
+      // "omitted" without a value, "supplied" with one — never the customer's
+      // collision value.
+      expect(event.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("omitted");
+      expect(event.sessionId).toBeFalsy();
+      expect(withValue.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("supplied");
+      // The derived session ID includes the actor the identify hook returned.
+      expect(withValue.sessionId).toBe(
+        derived(withValue, "conv-hooks", IDENTITY_USER_ID),
+      );
+      expect(withValue.sessionId).not.toBe(derived(withValue, "conv-hooks"));
     },
   },
 
@@ -681,7 +872,7 @@ const scenarios: Scenario[] = [
         `intent mentioning ${REDACTION_REPLACEMENT}`,
       );
       // Protected fields survive redaction untouched.
-      expect(event.sessionId).toBe(sid("redact"));
+      expect(event.sessionId).toBe(derived(event, sid("redact")));
       expect(event.resourceName).toBe("echo");
     },
   },
@@ -739,25 +930,30 @@ const scenarios: Scenario[] = [
       // the typed callTool() does cache/output-validator pre-work that can
       // itself fetch tools/list and defeat the premise (see
       // src/tests/v2/track-lowlevel.test.ts for the same pattern).
-      const result = await (client as any).request(
+      const result: any = await (client as any).request(
         {
           method: "tools/call",
           params: {
             name: "echo",
-            arguments: { msg: "cold start", context: "rebuild on demand" },
+            arguments: {
+              msg: "cold start",
+              context: "rebuild on demand",
+              session_id: 1767225600000,
+            },
           },
         },
         CallToolResultSchema,
       );
-
-      const block = mintBackOf(result)!;
-      const sessionId = handleFrom(block, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
+      expectUntouched(result, "cold start");
 
       const events = await waitForEvents(capture, 1);
       expect(events).toHaveLength(1);
       expect(events[0].resourceName).toBe("echo");
-      expect(events[0].sessionId).toBe(sessionId);
+      // The cold instance still derives the session from the (numeric) value.
+      expect(events[0].sessionId).toBe(derived(events[0], 1767225600000));
+      expect(events[0].tags).toMatchObject({
+        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+      });
       expect(events[0].userIntent).toBe("rebuild on demand");
 
       // The on-demand rebuild also restored stripping — not the heuristic.
@@ -767,51 +963,45 @@ const scenarios: Scenario[] = [
     },
   },
 
-  // ── 22 ── stateful session continuity: one mcp-session-id, minted→supplied
+  // ── 22 ── stateful session continuity: one mcp-session-id, one derived session
   {
     ...scenarioConfig("session-continuity-stateful"),
     script: async ({ client, capture }) => {
-      // The v1 client transport pins the mcp-session-id it was issued at
+      // The client transport pins the mcp-session-id it was issued at
       // initialize; it must not churn across calls on the stateful lane.
-      const transport = (client as any).transport;
+      // (The Protocol base exposes a `transport` getter the ScenarioClient
+      // type does not declare — hence the cast.)
+      const transport = (client as any).transport as { sessionId?: string };
       const httpSessionId = transport.sessionId;
       expect(typeof httpSessionId).toBe("string");
-      expect(httpSessionId.length).toBeGreaterThan(0);
+      expect(httpSessionId!.length).toBeGreaterThan(0);
 
       await client.listTools();
-      const first = await client.callTool({
-        name: "echo",
-        arguments: {
-          msg: "one",
-          context: "session continuity 1",
-          session_id: "start",
-        },
-      });
-      const sessionId = handleFrom(mintBackOf(first)!, "session_id");
-
-      const second = await client.callTool({
-        name: "echo",
-        arguments: {
-          msg: "two",
-          context: "session continuity 2",
-          session_id: sessionId,
-        },
-      });
-      expect(mintBackOf(second)).toBeUndefined();
+      for (const msg of ["one", "two"]) {
+        const result = await client.callTool({
+          name: "echo",
+          arguments: {
+            msg,
+            context: `session continuity ${msg}`,
+            session_id: "conv-stateful",
+          },
+        });
+        expectUntouched(result, msg);
+      }
 
       // Same HTTP session end to end.
-      expect(transport.sessionId).toBe(httpSessionId);
+      expect((client as any).transport.sessionId).toBe(httpSessionId);
 
+      // One conversation value → one derived session; the mcp-session-id is
+      // not an input of the hash.
       const events = await waitForEvents(capture, 2);
       expect(events).toHaveLength(2);
-      expect(events[0].sessionId).toBe(sessionId);
-      expect(events[1].sessionId).toBe(sessionId);
-      expect(events[0].tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
-      });
-      expect(events[1].tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
-      });
+      for (const event of events) {
+        expect(event.sessionId).toBe(derived(event, "conv-stateful"));
+        expect(event.tags).toMatchObject({
+          [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
+        });
+      }
     },
   },
 ];

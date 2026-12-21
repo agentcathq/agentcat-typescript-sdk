@@ -52,7 +52,7 @@ const PER_REQUEST_LANES: LaneId[] = [
 const STATEFUL_LANES: LaneId[] = ["v1-stateful", "v2-longlived"];
 
 /**
- * The curated ~22 scenario configs from the plan, in plan order. Plan names
+ * The curated ~24 scenario configs from the plan, in plan order. Plan names
  * containing "×" are normalized to "-x-".
  */
 export const SCENARIO_CONFIGS: readonly ScenarioConfig[] = [
@@ -69,7 +69,7 @@ export const SCENARIO_CONFIGS: readonly ScenarioConfig[] = [
     name: "context-custom-description",
     options: { customContextDescription: CUSTOM_CONTEXT_DESCRIPTION },
   },
-  { name: "agent-tracking-mint", options: { enableAgentTracking: true } },
+  { name: "agent-tracking-omitted", options: { enableAgentTracking: true } },
   { name: "agent-tracking-supplied", options: { enableAgentTracking: true } },
   {
     name: "agent-tracking-x-hook",
@@ -84,7 +84,15 @@ export const SCENARIO_CONFIGS: readonly ScenarioConfig[] = [
   },
   { name: "task-hook-null", options: { resolveSessionId: () => null } },
   { name: "task-supplied-continuity", options: {} },
-  { name: "mint-back-structured-mirror", options: {} },
+  {
+    name: "structured-untouched-agent-tracking",
+    options: { enableAgentTracking: true },
+  },
+  { name: "structured-untouched-default", options: {} },
+  {
+    name: "derived-session-identified",
+    options: { identify: async () => ({ userId: IDENTITY_USER_ID }) },
+  },
   { name: "strict-schema-injection", options: {} },
   { name: "strip-proof-loose", options: {} },
   { name: "error-path", options: {} },

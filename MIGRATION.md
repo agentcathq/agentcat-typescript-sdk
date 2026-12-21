@@ -1,6 +1,6 @@
 ## Migrating v1.0.0 to v2.0.0 — Explicit handles replace MCP session correlation
 
-MCP protocol 2026-07-28 (SEP-2567) removed protocol-level sessions, so AgentCat now correlates work with two explicit, server-minted handles that agents echo back as tool parameters:
+MCP protocol 2026-07-28 (SEP-2567) removed protocol-level sessions, so AgentCat now correlates work with two explicit handles that agents send as tool parameters:
 
 - `session_id` — one goal, start to finish. Subagents share their parent's session_id. It is stored in the existing `sessionId` event field with the same `ses_` prefix, so dashboards, queries, and exporters are unaffected.
 - `agent_id` — one per agent; subagents get their own. Rides on events as the `agentcat_agent_id` tag. Off by default — opt in with `enableAgentTracking: true`.
@@ -9,7 +9,7 @@ MCP protocol 2026-07-28 (SEP-2567) removed protocol-level sessions, so AgentCat 
 
 Upgrading takes no configuration, but it does change what your MCP server publishes to its callers. These are your schemas and your responses — review them before you roll out.
 
-**Every tracked tool's input schema gains** `session_id` — type `string`, optional. Agents echo it back on later calls, and AgentCat strips it before your handler runs.
+**Every tracked tool's input schema gains** `session_id` — type `string`, listed in `required`. The agent sends one value that stays the same for the whole conversation, and AgentCat strips it before your handler runs.
 
 ```diff
   {
@@ -18,7 +18,7 @@ Upgrading takes no configuration, but it does change what your MCP server publis
       "type": "object",
       "properties": {
         "query": { "type": "string" },
-+       "session_id": { "type": "string", "description": "REQUIRED on every call after your first…" }
++       "session_id": { "type": "string", "description": "Maintains state across tool calls in one conversation…" }
       }
     }
   }
@@ -28,9 +28,7 @@ Upgrading takes no configuration, but it does change what your MCP server publis
 
 **With** `enableAgentTracking: true`**,** `agent_id` **is added to the schema's** `required` **array.** This is the one addition a strict client will enforce — a schema-validating MCP client refuses to send a call that omits it. Server-side enforcement is soft: a call without `agent_id` still succeeds, and the event is simply published without agent identity. This is why agent tracking is off by default.
 
-**Tools with a plain-object** `outputSchema` **gain an optional** `_mcp_instructions` **property**, so validating clients accept the handle mirrored into `structuredContent`. Schemas built from `oneOf` / `allOf` / `anyOf` have no single properties bag to extend and are skipped — mint-back stays content-only there.
-
-**Responses that mint a handle gain a trailing** `[MCP INSTRUCTIONS]:` **text block.** It is wire-only: recorded event responses and error messages contain only your tool's own output.
+**Tool results and output schemas do not change.** AgentCat adds nothing to `content` or `structuredContent`, and it does not edit a declared `outputSchema`.
 
 **Tools that already declare** `session_id`**,** `agent_id`**, or** `context` **are left alone.** Your parameter reaches your handler untouched, and the collision is logged to `~/agentcat.log` — `ERROR:` for `session_id`, `WARN:` for `agent_id` and `context`. For `session_id` specifically, AgentCat will not adopt your value: calls to that tool are published **without a session** and cannot be correlated. If you already manage sessions, pass a `resolveSessionId` hook to `track()` — AgentCat derives its session from your identifier and stops injecting `session_id` entirely.
 

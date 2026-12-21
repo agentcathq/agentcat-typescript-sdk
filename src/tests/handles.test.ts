@@ -1,32 +1,26 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import * as handlesModule from "../modules/handles.js";
 import {
-  newSessionId,
   deriveSessionId,
+  deriveConversationSessionId,
   extractHandle,
+  extractConversationValue,
   SESSION_ID_PARAM,
   AGENT_ID_PARAM,
-  buildMintBackText,
-  appendMintBack,
   buildHandleTags,
   HandleResolution,
   resolveHandles,
   invokeSessionHook,
   sessionFromHookValue,
-  buildStructuredMintBack,
-  mirrorStructuredMintBack,
-  StructuredMintBack,
-  isValidSessionId,
 } from "../modules/handles.js";
-import { MCP_SESSION_KEY } from "../modules/constants.js";
+import {
+  applyPendingEventFields,
+  PENDING_HOOK_TIMEOUT_MS,
+} from "../modules/pendingEvent.js";
+import { PendingEventFields, UnredactedEvent } from "../types.js";
 import { sid } from "./test-utils.js";
 
 describe("handle primitives", () => {
-  it("mints session ids with the ses_ prefix", () => {
-    const id = newSessionId();
-    expect(id).toMatch(/^ses_[0-9A-Za-z]{27}$/);
-    expect(newSessionId()).not.toBe(id);
-  });
-
   it("derives deterministic session ids from id+project", () => {
     const a = deriveSessionId("customer-abc", "proj_1");
     const b = deriveSessionId("customer-abc", "proj_1");
@@ -95,95 +89,183 @@ describe("handle primitives", () => {
   });
 });
 
-const T = "ses_2xF9kQm3rTvB8nLpYw7ZcHd4Ke1";
-const A = "opus-4.80-1m|claude-code|k3n9x";
+describe("deriveConversationSessionId", () => {
+  const date = new Date("2026-12-01T12:00:00Z");
+  const base = { projectId: "proj_1", actorId: "user-1", date };
 
-const MINTED_BLOCK = (id: string): string =>
-  "[session_id issued — see this tool's session_id parameter description]\n" +
-  `session_id: ${id}\n` +
-  "This is the first-call issuance described in this tool's session_id parameter description.";
-
-describe("buildMintBackText", () => {
-  it("task minted: task-only block, no agent mention even when agent supplied", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "minted",
-      hookMode: false,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    expect(buildMintBackText(res)).toBe(MINTED_BLOCK(T));
+  it("is deterministic and shaped as a ses_ KSUID", () => {
+    const a = deriveConversationSessionId("conv-abc", base);
+    const b = deriveConversationSessionId("conv-abc", { ...base });
+    expect(a).toBe(b);
+    expect(a).toMatch(/^ses_[0-9A-Za-z]{27}$/);
   });
 
-  it("task minted without agent tracking: same task-only block", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "minted",
-      hookMode: false,
-    };
-    expect(buildMintBackText(res)).toBe(MINTED_BLOCK(T));
+  it("changes with the value", () => {
+    expect(deriveConversationSessionId("conv-abc", base)).not.toBe(
+      deriveConversationSessionId("conv-abd", base),
+    );
   });
 
-  it("task supplied -> null (nothing to announce, agent never mints)", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "supplied",
-      hookMode: false,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    expect(buildMintBackText(res)).toBeNull();
+  it("changes with the project id, including its absence", () => {
+    const a = deriveConversationSessionId("conv-abc", base);
+    const b = deriveConversationSessionId("conv-abc", {
+      ...base,
+      projectId: "proj_2",
+    });
+    const none = deriveConversationSessionId("conv-abc", {
+      actorId: "user-1",
+      date,
+    });
+    expect(new Set([a, b, none]).size).toBe(3);
   });
 
-  it("hook mode never emits task instructions, even when hook-null minted", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "minted",
-      hookMode: true,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    expect(buildMintBackText(res)).toBeNull();
+  it("changes with the actor id, including its absence", () => {
+    const a = deriveConversationSessionId("conv-abc", base);
+    const b = deriveConversationSessionId("conv-abc", {
+      ...base,
+      actorId: "user-2",
+    });
+    const anonymous = deriveConversationSessionId("conv-abc", {
+      projectId: "proj_1",
+      date,
+    });
+    expect(new Set([a, b, anonymous]).size).toBe(3);
+  });
+
+  it("changes with the UTC date", () => {
+    expect(deriveConversationSessionId("conv-abc", base)).not.toBe(
+      deriveConversationSessionId("conv-abc", {
+        ...base,
+        date: new Date("2026-12-02T12:00:00Z"),
+      }),
+    );
+  });
+
+  it("is equal for two times in one UTC day", () => {
+    const ids = [
+      "2026-12-01T00:00:00.000Z",
+      "2026-12-01T12:00:00Z",
+      "2026-12-01T23:59:59.999Z",
+    ].map((t) =>
+      deriveConversationSessionId("conv-abc", { ...base, date: new Date(t) }),
+    );
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  it("splits at UTC midnight", () => {
+    expect(
+      deriveConversationSessionId("conv-abc", {
+        ...base,
+        date: new Date("2026-12-01T23:59:59Z"),
+      }),
+    ).not.toBe(
+      deriveConversationSessionId("conv-abc", {
+        ...base,
+        date: new Date("2026-12-02T00:00:01Z"),
+      }),
+    );
+  });
+
+  it("uses the UTC day, not the local day of the offset", () => {
+    // 2026-12-01T20:00-05:00 is already 2026-12-02 in UTC.
+    expect(
+      deriveConversationSessionId("conv-abc", {
+        ...base,
+        date: new Date("2026-12-01T20:00:00-05:00"),
+      }),
+    ).toBe(
+      deriveConversationSessionId("conv-abc", {
+        ...base,
+        date: new Date("2026-12-02T01:00:00Z"),
+      }),
+    );
+  });
+
+  it("keeps the parts apart: no value can imitate another part", () => {
+    expect(deriveConversationSessionId("a", { projectId: "b", date })).not.toBe(
+      deriveConversationSessionId("a", { actorId: "b", date }),
+    );
+    expect(
+      deriveConversationSessionId('a","b', { projectId: "", date }),
+    ).not.toBe(deriveConversationSessionId("a", { projectId: "b", date }));
+  });
+
+  it("does not collide with the hook-mode derivation of the same value", () => {
+    expect(
+      deriveConversationSessionId("customer-abc", {
+        projectId: "proj_1",
+        date,
+      }),
+    ).not.toBe(deriveSessionId("customer-abc", "proj_1"));
+  });
+
+  // Golden vectors, produced by the implementation and frozen: changing them
+  // splits a running conversation across an SDK upgrade.
+  it("pins derived conversation session ids to their golden values", () => {
+    expect(
+      deriveConversationSessionId("1767225600000", {
+        projectId: "proj_1",
+        actorId: "user-1",
+        date: new Date("2026-12-01T12:00:00Z"),
+      }),
+    ).toBe("ses_2bh3b2xnpRPp7XGB5ts3nescMgU");
+    expect(
+      deriveConversationSessionId("conv-abc", {
+        date: new Date("2026-12-01T00:00:00Z"),
+      }),
+    ).toBe("ses_2aq3BFdtTIzyudhk5wqWKZyR2tu");
+  });
+
+  it("an invalid Date does not throw and still yields a ses_ id", () => {
+    const invalid = new Date("not a date");
+    let id = "";
+    expect(() => {
+      id = deriveConversationSessionId("conv-abc", { ...base, date: invalid });
+    }).not.toThrow();
+    expect(id).toMatch(/^ses_[0-9A-Za-z]{27}$/);
   });
 });
 
-describe("appendMintBack", () => {
-  it("prepends a text block as the first content element", () => {
-    const out = appendMintBack(
-      { content: [{ type: "text", text: "hi" }] },
-      "BLOCK",
+describe("extractConversationValue", () => {
+  it("returns trimmed strings and finite numbers, nothing else", () => {
+    expect(extractConversationValue({ session_id: " conv-1 " })).toBe("conv-1");
+    expect(extractConversationValue({ session_id: 1767225600000 })).toBe(
+      "1767225600000",
     );
-    expect(out.content).toHaveLength(2);
-    expect(out.content[0]).toEqual({ type: "text", text: "BLOCK" });
-    expect(out.content[1]).toEqual({ type: "text", text: "hi" });
+    expect(extractConversationValue({ session_id: 0 })).toBe("0");
+    expect(extractConversationValue({ session_id: NaN })).toBeUndefined();
+    expect(extractConversationValue({ session_id: Infinity })).toBeUndefined();
+    expect(extractConversationValue({ session_id: true })).toBeUndefined();
+    expect(extractConversationValue({ session_id: {} })).toBeUndefined();
+    expect(extractConversationValue({ session_id: "  " })).toBeUndefined();
+    expect(extractConversationValue({})).toBeUndefined();
+    expect(extractConversationValue(undefined)).toBeUndefined();
+    expect(extractConversationValue("conv-1")).toBeUndefined();
+  });
+});
+
+const A = "opus-4.80-1m|claude-code|k3n9x";
+
+describe("no session mint-back text", () => {
+  it("the text mint-back helpers no longer exist", () => {
+    expect(handlesModule).not.toHaveProperty("buildMintBackText");
+    expect(handlesModule).not.toHaveProperty("appendMintBack");
   });
 
-  it("prepends on isError results too", () => {
-    const out = appendMintBack(
-      { isError: true, content: [{ type: "text", text: "boom" }] },
-      "BLOCK",
-    );
-    expect(out.content).toHaveLength(2);
-    expect(out.content[0]).toEqual({ type: "text", text: "BLOCK" });
+  it("exposes no helper that writes handle state into a tool result", () => {
+    expect(handlesModule).not.toHaveProperty("buildStructuredMintBack");
+    expect(handlesModule).not.toHaveProperty("mirrorStructuredMintBack");
   });
 
-  it("leaves non-array content untouched", () => {
-    const r1 = { structuredContent: { a: 1 } };
-    expect(appendMintBack(r1, "BLOCK")).toBe(r1);
-    expect(appendMintBack(null, "BLOCK")).toBe(null);
-  });
-
-  it("does not mutate the original result", () => {
-    const original = { content: [{ type: "text", text: "hi" }] };
-    appendMintBack(original, "BLOCK");
-    expect(original.content).toHaveLength(1);
+  it("exposes no helper that mints or validates a random session id", () => {
+    expect(handlesModule).not.toHaveProperty("newSessionId");
+    expect(handlesModule).not.toHaveProperty("isValidSessionId");
   });
 });
 
 describe("buildHandleTags", () => {
   it("stamps sources, agent id, and protocol version", () => {
     const res: HandleResolution = {
-      sessionId: T,
       sessionSource: "supplied",
       hookMode: false,
       agentId: A,
@@ -191,15 +273,60 @@ describe("buildHandleTags", () => {
     };
     expect(buildHandleTags(res, "2026-07-28")).toEqual({
       agentcat_session_id_source: "supplied",
+      agentcat_session_version: "2",
       agentcat_agent_id: A,
       agentcat_agent_id_source: "supplied",
       agentcat_protocol_version: "2026-07-28",
     });
   });
 
+  it("stamps the raw conversation value as agentcat_session_key, clamped", () => {
+    const res: HandleResolution = {
+      sessionSource: "supplied",
+      hookMode: false,
+      sessionKey: "fix-login\nbug-" + "x".repeat(300),
+    };
+    const tags = buildHandleTags(res);
+    expect(tags.agentcat_session_key).toHaveLength(200);
+    expect(tags.agentcat_session_key.startsWith("fix-login bug-xxx")).toBe(
+      true,
+    );
+  });
+
+  it("omits agentcat_session_key when the agent sent no value", () => {
+    const res: HandleResolution = {
+      sessionSource: "omitted",
+      hookMode: false,
+    };
+    expect(buildHandleTags(res)).not.toHaveProperty("agentcat_session_key");
+  });
+
+  it.each(["supplied", "omitted"] as const)(
+    "marks the derived session logic with a version for source %s",
+    (sessionSource) => {
+      const res: HandleResolution = {
+        sessionSource,
+        hookMode: false,
+      };
+      expect(buildHandleTags(res).agentcat_session_version).toBe("2");
+    },
+  );
+
+  it.each(["hook", "foreign"] as const)(
+    "sends no session version for source %s",
+    (sessionSource) => {
+      const res: HandleResolution = {
+        sessionSource,
+        hookMode: sessionSource === "hook",
+      };
+      expect(buildHandleTags(res)).not.toHaveProperty(
+        "agentcat_session_version",
+      );
+    },
+  );
+
   it("omits agent and protocol keys when absent", () => {
     const res: HandleResolution = {
-      sessionId: T,
       sessionSource: "hook",
       hookMode: true,
     };
@@ -211,7 +338,6 @@ describe("buildHandleTags", () => {
   it("clamps a >200-char agent_id to exactly 200 chars in the tag only", () => {
     const longId = "a".repeat(500);
     const res: HandleResolution = {
-      sessionId: T,
       sessionSource: "supplied",
       hookMode: false,
       agentId: longId,
@@ -226,7 +352,6 @@ describe("buildHandleTags", () => {
 
   it("strips newlines from the agent_id tag", () => {
     const res: HandleResolution = {
-      sessionId: T,
       sessionSource: "supplied",
       hookMode: false,
       agentId: "line1\nline2\r\nline3",
@@ -241,7 +366,6 @@ describe("buildHandleTags", () => {
 
   it("passes a normal agent_id through unchanged", () => {
     const res: HandleResolution = {
-      sessionId: T,
       sessionSource: "supplied",
       hookMode: false,
       agentId: A,
@@ -256,50 +380,46 @@ const req = (args?: Record<string, unknown>) => ({
 });
 
 describe("resolveHandles — prompted mode", () => {
-  it("mints the task but never the agent when nothing supplied (agent tracking on)", async () => {
-    const res = await resolveHandles(
-      { enableAgentTracking: true },
-      "proj_1",
-      req({}),
-    );
+  it("omitted session_id: no key, source omitted; no agent id is made up", async () => {
+    const res = await resolveHandles({ enableAgentTracking: true }, req({}));
     expect(res.hookMode).toBe(false);
-    expect(res.sessionSource).toBe("minted");
-    expect(res.sessionId).toMatch(/^ses_/);
+    expect(res.sessionSource).toBe("omitted");
+    expect(res).not.toHaveProperty("sessionKey");
     expect(res.agentId).toBeUndefined();
     expect(res.agentSource).toBeUndefined();
   });
 
-  it("subagent flow: supplied task + omitted agent leaves the agent unresolved", async () => {
+  it("subagent flow: supplied value + omitted agent leaves the agent unresolved", async () => {
     const res = await resolveHandles(
       { enableAgentTracking: true },
-      "proj_1",
-      req({ session_id: sid("parent") }),
+      req({ session_id: "parent-conversation" }),
     );
     expect(res.sessionSource).toBe("supplied");
-    expect(res.sessionId).toBe(sid("parent"));
+    expect(res.sessionKey).toBe("parent-conversation");
     expect(res.agentId).toBeUndefined();
     expect(res.agentSource).toBeUndefined();
   });
 
-  it("uses supplied handles verbatim", async () => {
+  it("carries a supplied string value as the session key, trimmed; agent verbatim", async () => {
     const res = await resolveHandles(
       { enableAgentTracking: true },
-      "proj_1",
       req({
-        session_id: sid("anythinggoes"),
+        session_id: "  conv-anything-goes  ",
         agent_id: " opus-4.80-1m|claude-code|k3n9x ",
       }),
     );
-    expect(res.sessionSource).toBe("supplied");
-    expect(res.sessionId).toBe(sid("anythinggoes"));
-    expect(res.agentSource).toBe("supplied");
-    expect(res.agentId).toBe("opus-4.80-1m|claude-code|k3n9x");
+    expect(res).toEqual({
+      sessionSource: "supplied",
+      sessionKey: "conv-anything-goes",
+      hookMode: false,
+      agentId: "opus-4.80-1m|claude-code|k3n9x",
+      agentSource: "supplied",
+    });
   });
 
   it("enableAgentTracking:false resolves no agent id at all", async () => {
     const res = await resolveHandles(
       { enableAgentTracking: false },
-      "proj_1",
       req({ agent_id: "agt_ignored" }),
     );
     expect(res.agentId).toBeUndefined();
@@ -307,70 +427,104 @@ describe("resolveHandles — prompted mode", () => {
   });
 
   it("agent tracking is OFF by default — omitted option resolves no agent id", async () => {
-    const res = await resolveHandles(
-      {},
-      "proj_1",
-      req({ agent_id: "agt_ignored" }),
-    );
-    expect(res.sessionSource).toBe("minted");
+    const res = await resolveHandles({}, req({ agent_id: "agt_ignored" }));
+    expect(res.sessionSource).toBe("omitted");
     expect(res.agentId).toBeUndefined();
     expect(res.agentSource).toBeUndefined();
   });
 
-  it("rejects a malformed supplied session_id: sessionless, source invalid", async () => {
-    const res = await resolveHandles({}, "proj_1", req({ session_id: "nope" }));
-    expect(res.sessionSource).toBe("invalid");
-    expect(res.sessionId).toBe("");
+  it("an unknown value is a key to hash, never rejected", async () => {
+    for (const value of ["nope", "sk_live_secret_token", "my-app-session-42"]) {
+      const res = await resolveHandles({}, req({ session_id: value }));
+      expect(res).toEqual({
+        sessionSource: "supplied",
+        sessionKey: value,
+        hookMode: false,
+      });
+    }
   });
 
-  it("never stores the raw rejected value", async () => {
+  it("the raw value travels only as the session key: the resolution carries no session id", async () => {
+    // Event.sessionId is exempt from both redaction hooks, so the value may
+    // travel only as the pre-derivation key, never as the id itself.
     const res = await resolveHandles(
       {},
-      "proj_1",
       req({ session_id: "sk_live_secret_token" }),
     );
-    expect(res.sessionId).toBe("");
-    expect(JSON.stringify(res)).not.toContain("sk_live_secret_token");
+    expect(res).not.toHaveProperty("sessionId");
+    expect(res.sessionKey).toBe("sk_live_secret_token");
   });
 
-  it("accepts a well-formed supplied session_id verbatim", async () => {
-    const res = await resolveHandles(
-      {},
-      "proj_1",
-      req({ session_id: sid("parent") }),
-    );
+  it("an old-style ses_ value is just a key: hashed later, not adopted", async () => {
+    const res = await resolveHandles({}, req({ session_id: sid("parent") }));
     expect(res.sessionSource).toBe("supplied");
-    expect(res.sessionId).toBe(sid("parent"));
+    expect(res.sessionKey).toBe(sid("parent"));
+  });
+
+  it("a finite number is accepted in its decimal string form", async () => {
+    const res = await resolveHandles({}, req({ session_id: 1767225600000 }));
+    expect(res.sessionSource).toBe("supplied");
+    expect(res.sessionKey).toBe("1767225600000");
+
+    const fractional = await resolveHandles(
+      {},
+      req({ session_id: 1767225600.5 }),
+    );
+    expect(fractional.sessionKey).toBe("1767225600.5");
+  });
+
+  it.each([
+    ["NaN", NaN],
+    ["Infinity", Infinity],
+    ["-Infinity", -Infinity],
+    ["true", true],
+    ["false", false],
+    ["an object", { id: "conv-1" }],
+    ["an array", ["conv-1"]],
+    ["null", null],
+  ])("%s is not a usable value: omitted", async (_label, value) => {
+    const res = await resolveHandles({}, req({ session_id: value }));
+    expect(res.sessionSource).toBe("omitted");
+    expect(res).not.toHaveProperty("sessionKey");
+  });
+
+  it.each([[""], ["   "], ["\t\n"]])(
+    "empty or whitespace-only %j is omitted",
+    async (value) => {
+      const res = await resolveHandles({}, req({ session_id: value }));
+      expect(res.sessionSource).toBe("omitted");
+      expect(res).not.toHaveProperty("sessionKey");
+    },
+  );
+
+  it("absent arguments are omitted", async () => {
+    for (const request of [req(), req({}), {}, undefined]) {
+      const res = await resolveHandles({}, request);
+      expect(res).toEqual({
+        sessionSource: "omitted",
+        hookMode: false,
+      });
+    }
   });
 
   it("foreign param: sessionless regardless of what the agent sent", async () => {
     const withValue = await resolveHandles(
       {},
-      "proj_1",
       req({ session_id: "customer-value" }),
-      undefined,
       false,
     );
     expect(withValue.sessionSource).toBe("foreign");
-    expect(withValue.sessionId).toBe("");
+    expect(withValue).not.toHaveProperty("sessionKey");
 
-    const withoutValue = await resolveHandles(
-      {},
-      "proj_1",
-      req({}),
-      undefined,
-      false,
-    );
+    const withoutValue = await resolveHandles({}, req({}), false);
     expect(withoutValue.sessionSource).toBe("foreign");
-    expect(withoutValue.sessionId).toBe("");
+    expect(withoutValue).not.toHaveProperty("sessionKey");
   });
 
   it("hook mode wins over foreign: arguments are never read", async () => {
     const res = await resolveHandles(
       { resolveSessionId: () => "corr-7" },
-      "proj_1",
       req({ session_id: "customer-value" }),
-      undefined,
       false,
     );
     // Provisional: the hook is fired by the caller and finalized in the
@@ -378,101 +532,73 @@ describe("resolveHandles — prompted mode", () => {
     // customer's argument value is never adopted.
     expect(res.hookMode).toBe(true);
     expect(res.sessionSource).toBe("hook");
-    expect(res.sessionId).toBe("");
+    expect(res).not.toHaveProperty("sessionKey");
   });
 
-  it("still mints when nothing is supplied on our own param", async () => {
-    const res = await resolveHandles({}, "proj_1", req({}));
-    expect(res.sessionSource).toBe("minted");
-    expect(res.sessionId).toMatch(/^ses_/);
+  it("start sentinel of the earlier handshake resolves exactly like omission", async () => {
+    const res = await resolveHandles({}, req({ session_id: "start" }));
+    expect(res).toEqual({
+      sessionSource: "omitted",
+      hookMode: false,
+    });
   });
 
-  it("start sentinel resolves exactly like omission: fresh mint, source minted", async () => {
-    const res = await resolveHandles(
-      {},
-      "proj_1",
-      req({ session_id: "start" }),
-    );
-    expect(res.sessionSource).toBe("minted");
-    expect(res.sessionId).toMatch(/^ses_/);
-    // A fresh, unrelated task per start — never a shared or echoed value.
-    const again = await resolveHandles(
-      {},
-      "proj_1",
-      req({ session_id: "start" }),
-    );
-    expect(again.sessionId).not.toBe(res.sessionId);
-  });
-
-  it.each([["START"], ["Start"], ["sTaRt"], ["  start  "], [" START\t"]])(
-    "start sentinel is case-insensitive and whitespace-tolerant: %j mints",
+  it.each([
+    ["START"],
+    ["Start"],
+    ["sTaRt"],
+    ["  start  "],
+    [" START "],
+    [" START\t"],
+  ])(
+    "start sentinel is case-insensitive and whitespace-tolerant: %j is omitted",
     async (value) => {
-      const res = await resolveHandles(
-        {},
-        "proj_1",
-        req({ session_id: value }),
-      );
-      expect(res.sessionSource).toBe("minted");
-      expect(res.sessionId).toMatch(/^ses_/);
+      const res = await resolveHandles({}, req({ session_id: value }));
+      expect(res.sessionSource).toBe("omitted");
+      expect(res).not.toHaveProperty("sessionKey");
     },
   );
 
-  it("near-sentinel values stay on the invalid path", async () => {
+  it("near-sentinel values are ordinary keys", async () => {
     for (const value of ["restart", "start now", "starts", "star t"]) {
-      const res = await resolveHandles(
-        {},
-        "proj_1",
-        req({ session_id: value }),
-      );
-      expect(res.sessionSource).toBe("invalid");
-      expect(res.sessionId).toBe("");
+      const res = await resolveHandles({}, req({ session_id: value }));
+      expect(res.sessionSource).toBe("supplied");
+      expect(res.sessionKey).toBe(value);
     }
   });
 
   it("foreign param: start is the customer's value, never a sentinel", async () => {
-    const res = await resolveHandles(
-      {},
-      "proj_1",
-      req({ session_id: "start" }),
-      undefined,
-      false,
-    );
+    const res = await resolveHandles({}, req({ session_id: "start" }), false);
     expect(res.sessionSource).toBe("foreign");
-    expect(res.sessionId).toBe("");
   });
 });
 
 describe("resolveHandles — hook mode", () => {
-  it("returns a provisional resolution: empty id, source 'hook', hookMode on", async () => {
+  it("returns a provisional resolution: source 'hook', hookMode on, no session id", async () => {
     // The hook itself is fired by the caller (invokeSessionHook) and the id
     // is finalized in the background pipeline (sessionFromHookValue); the
-    // on-path resolution only carries the hookMode gate that mint-back
-    // consumers branch on.
+    // on-path resolution only carries the provisional source and hookMode.
     const res = await resolveHandles(
       { resolveSessionId: async () => "customer-42" },
-      "proj_1",
       req({}),
     );
-    expect(res.hookMode).toBe(true);
-    expect(res.sessionSource).toBe("hook");
-    expect(res.sessionId).toBe("");
+    expect(res).toEqual({ sessionSource: "hook", hookMode: true });
   });
 
   it("ignores agent-supplied session_id — the hook wins", async () => {
     const opts = { resolveSessionId: () => "customer-42" };
     const res = await resolveHandles(
       opts,
-      "proj_1",
       req({ session_id: "ses_agent_sent" }),
     );
     expect(res.sessionSource).toBe("hook");
-    expect(res.sessionId).not.toBe("ses_agent_sent");
+    expect(res).not.toHaveProperty("sessionKey");
+    expect(JSON.stringify(res)).not.toContain("ses_agent_sent");
   });
 
   it("hook mode: supplied agent_id resolves, omitted stays unresolved", async () => {
     const supplied = await resolveHandles(
       { resolveSessionId: () => "c", enableAgentTracking: true },
-      "proj_1",
       req({ agent_id: "opus-4.80-1m|claude-code|k3n9x" }),
     );
     expect(supplied.agentSource).toBe("supplied");
@@ -480,7 +606,6 @@ describe("resolveHandles — hook mode", () => {
 
     const omitted = await resolveHandles(
       { resolveSessionId: () => "c", enableAgentTracking: true },
-      "proj_1",
       req({}),
     );
     expect(omitted.agentId).toBeUndefined();
@@ -551,6 +676,17 @@ describe("invokeSessionHook", () => {
   });
 });
 
+describe("values shorter than the advertised minimum", () => {
+  it("still resolves a short value as supplied", () => {
+    const res = resolveHandles(
+      {},
+      { params: { name: "t", arguments: { session_id: "abc" } } },
+    );
+    expect(res.sessionSource).toBe("supplied");
+    expect(res.sessionKey).toBe("abc");
+  });
+});
+
 describe("sessionFromHookValue", () => {
   it("derives deterministically from the hook value + project", () => {
     const a = sessionFromHookValue("customer-42", "proj_1");
@@ -567,238 +703,199 @@ describe("sessionFromHookValue", () => {
     );
   });
 
-  it("mints a fresh id per null — silent mint, never 'supplied'", () => {
-    // Guards the buildMintBackText ack line: it fires on sessionSource ===
-    // "supplied", which must be unreachable in hook mode — a null hook value
-    // (returned, thrown, or timed out) always mints.
-    const a = sessionFromHookValue(null, "proj_1");
-    const b = sessionFromHookValue(null, "proj_1");
-    expect(a.sessionSource).toBe("minted");
-    expect(b.sessionSource).toBe("minted");
-    expect(a.sessionId).toMatch(/^ses_/);
+  it.each([
+    ["null", null],
+    ["an empty string", ""],
+    ["a whitespace-only string", "   "],
+  ])("%s yields no session id, source omitted", (_label, value) => {
+    // A hook that returned nothing usable, threw, or timed out settles to
+    // one of these values.
+    expect(sessionFromHookValue(value, "proj_1")).toEqual({
+      sessionId: "",
+      sessionSource: "omitted",
+    });
+  });
+
+  it("never reports the source as supplied: hook mode has no parameter", () => {
+    expect(sessionFromHookValue(null, "proj_1").sessionSource).not.toBe(
+      "supplied",
+    );
+    expect(sessionFromHookValue("customer-42").sessionSource).toBe("hook");
+  });
+});
+
+describe("applyPendingEventFields — session derivation", () => {
+  const TS = new Date("2026-12-01T12:00:00Z");
+  const makeEvent = (overrides: Partial<UnredactedEvent> = {}) =>
+    ({
+      sessionId: "",
+      projectId: "proj_1",
+      resourceName: "add_todo",
+      eventType: "mcp:tools/call",
+      timestamp: TS,
+      tags: { agentcat_session_id_source: "supplied" },
+      ...overrides,
+    }) as UnredactedEvent;
+  const apply = async (
+    pending: PendingEventFields,
+    overrides: Partial<UnredactedEvent> = {},
+  ) => {
+    const event = makeEvent(overrides);
+    await applyPendingEventFields(event, pending);
+    return event;
+  };
+
+  it("key + identity: the hash includes the actor's given id", async () => {
+    const event = await apply({
+      sessionKey: "conv-1",
+      identity: Promise.resolve({ userId: "user-1", userName: "Sam" }),
+    });
+    expect(event.sessionId).toBe(
+      deriveConversationSessionId("conv-1", {
+        projectId: "proj_1",
+        actorId: "user-1",
+        date: TS,
+      }),
+    );
+    expect(event.sessionId).not.toBe(
+      deriveConversationSessionId("conv-1", { projectId: "proj_1", date: TS }),
+    );
+    expect(event.identifyActorGivenId).toBe("user-1");
+    // The source tag set on the request path is left alone.
+    expect(event.tags).toEqual({ agentcat_session_id_source: "supplied" });
+  });
+
+  it("different actors with the same key land in different sessions", async () => {
+    const a = await apply({
+      sessionKey: "conv-1",
+      identity: Promise.resolve({ userId: "user-1" }),
+    });
+    const b = await apply({
+      sessionKey: "conv-1",
+      identity: Promise.resolve({ userId: "user-2" }),
+    });
     expect(a.sessionId).not.toBe(b.sessionId);
   });
 
-  it("treats a whitespace-only value as null", () => {
-    expect(sessionFromHookValue("   ", "proj_1").sessionSource).toBe("minted");
-  });
-});
-
-describe("buildStructuredMintBack", () => {
-  it("task minted + agent supplied: both ids, status issued", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "minted",
-      hookMode: false,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    const mint = buildStructuredMintBack(res)!;
-    expect(mint.session_id).toBe(T);
-    expect(mint.agent_id).toBe(A);
-    expect(mint.status).toBe("issued");
-    expect(Object.keys(mint)).toEqual(["session_id", "agent_id", "status"]);
-  });
-
-  it("steady state (both supplied): ids plus status active", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "supplied",
-      hookMode: false,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    const mint = buildStructuredMintBack(res)!;
-    expect(mint.session_id).toBe(T);
-    expect(mint.agent_id).toBe(A);
-    expect(mint.status).toBe("active");
+  it.each([
+    ["no identify hook", () => undefined],
+    ["identify resolves null", () => Promise.resolve(null)],
+    [
+      "identify rejects",
+      () => Promise.reject(new Error("identity service down")),
+    ],
+    [
+      "identify resolves an empty userId",
+      () => Promise.resolve({ userId: "" }),
+    ],
+  ])("key with no identity (%s): hash without the actor", async (_l, make) => {
+    const identity = make() as PendingEventFields["identity"];
+    const event = await apply({
+      sessionKey: "conv-1",
+      ...(identity ? { identity } : {}),
+    });
+    expect(event.sessionId).toBe(
+      deriveConversationSessionId("conv-1", { projectId: "proj_1", date: TS }),
+    );
   });
 
-  it("agent tracking off: task only, status active", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "supplied",
-      hookMode: false,
-    };
-    const mint = buildStructuredMintBack(res)!;
-    expect(mint.session_id).toBe(T);
-    expect(mint).not.toHaveProperty("agent_id");
-    expect(mint.status).toBe("active");
-    expect(Object.keys(mint)).toEqual(["session_id", "status"]);
+  it("uses the event's own timestamp for the UTC date", async () => {
+    const late = new Date("2026-12-01T23:59:59Z");
+    const next = new Date("2026-12-02T00:00:01Z");
+    const a = await apply({ sessionKey: "conv-1" }, { timestamp: late });
+    const b = await apply({ sessionKey: "conv-1" }, { timestamp: next });
+    expect(a.sessionId).toBe(
+      deriveConversationSessionId("conv-1", {
+        projectId: "proj_1",
+        date: late,
+      }),
+    );
+    expect(b.sessionId).toBe(
+      deriveConversationSessionId("conv-1", {
+        projectId: "proj_1",
+        date: next,
+      }),
+    );
+    expect(a.sessionId).not.toBe(b.sessionId);
   });
 
-  it("hook mode never exposes session_id or status; supplied agent is echoed", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "minted",
-      hookMode: true,
-      agentId: A,
-      agentSource: "supplied",
-    };
-    const mint = buildStructuredMintBack(res)!;
-    expect(mint).not.toHaveProperty("session_id");
-    expect(mint).not.toHaveProperty("status");
-    expect(mint.agent_id).toBe(A);
-    expect(Object.keys(mint)).toEqual(["agent_id"]);
+  it("an empty project id hashes as no project", async () => {
+    const event = await apply({ sessionKey: "conv-1" }, { projectId: "" });
+    expect(event.sessionId).toBe(
+      deriveConversationSessionId("conv-1", { date: TS }),
+    );
   });
 
-  it("hook mode with agent tracking off: nothing echoable -> null", () => {
-    const res: HandleResolution = {
-      sessionId: T,
-      sessionSource: "hook",
-      hookMode: true,
-    };
-    expect(buildStructuredMintBack(res)).toBeNull();
-  });
-});
-
-describe("mirrorStructuredMintBack", () => {
-  const mint: StructuredMintBack = { session_id: T, status: "issued" };
-
-  it("adds the field as the FIRST key of structuredContent without mutating", () => {
-    const original = { content: [], structuredContent: { a: 1 } };
-    const out = mirrorStructuredMintBack(original, mint);
-    expect(out.structuredContent[MCP_SESSION_KEY]).toEqual(mint);
-    expect(out.structuredContent.a).toBe(1);
-    // The mirror leads so it survives client-side truncation of long results.
-    expect(Object.keys(out.structuredContent)).toEqual([MCP_SESSION_KEY, "a"]);
-    // non-mutation of the customer's objects
-    expect(original.structuredContent).toEqual({ a: 1 });
-    expect(out).not.toBe(original);
+  it("a timestamp that is not a Date does not throw", async () => {
+    const event = await apply(
+      { sessionKey: "conv-1" },
+      { timestamp: "2026-12-01T12:00:00Z" as any },
+    );
+    expect(event.sessionId).toMatch(/^ses_[0-9A-Za-z]{27}$/);
   });
 
-  it("returns the input untouched when structuredContent is absent or not a plain object", () => {
-    const r1 = { content: [] };
-    expect(mirrorStructuredMintBack(r1, mint)).toBe(r1);
-    const r2 = { structuredContent: [1, 2] };
-    expect(mirrorStructuredMintBack(r2, mint)).toBe(r2);
-    const r3 = { structuredContent: "nope" };
-    expect(mirrorStructuredMintBack(r3, mint)).toBe(r3);
-    expect(mirrorStructuredMintBack(null, mint)).toBe(null);
+  it("no key: sessionId stays empty, with or without identity", async () => {
+    const plain = await apply(
+      {},
+      { tags: { agentcat_session_id_source: "omitted" } },
+    );
+    expect(plain.sessionId).toBe("");
+    expect(plain.tags).toEqual({ agentcat_session_id_source: "omitted" });
+
+    const identified = await apply(
+      { identity: Promise.resolve({ userId: "user-1" }) },
+      { tags: { agentcat_session_id_source: "omitted" } },
+    );
+    expect(identified.sessionId).toBe("");
+    expect(identified.identifyActorGivenId).toBe("user-1");
+    expect(identified.tags).toEqual({ agentcat_session_id_source: "omitted" });
   });
 
-  it("never clobbers an existing key (customer data wins)", () => {
-    const r = {
-      structuredContent: { [MCP_SESSION_KEY]: "customer-owned" },
-    };
-    expect(mirrorStructuredMintBack(r, mint)).toBe(r);
-  });
-
-  it("applies to isError results that carry structuredContent", () => {
-    const r = { isError: true, structuredContent: { msg: "boom" } };
-    const out = mirrorStructuredMintBack(r, mint);
-    expect(out.structuredContent[MCP_SESSION_KEY]).toEqual(mint);
-    expect(Object.keys(out.structuredContent)).toEqual([
-      MCP_SESSION_KEY,
-      "msg",
-    ]);
-  });
-});
-
-describe("isValidSessionId", () => {
-  it("accepts an ID this SDK actually mints", () => {
-    expect(isValidSessionId(newSessionId())).toBe(true);
-    expect(isValidSessionId(deriveSessionId("anything", "proj_1"))).toBe(true);
-  });
-
-  it("accepts the test helper's IDs", () => {
-    expect(isValidSessionId(sid("parent"))).toBe(true);
+  it("hook mode is unaffected: the id derives from the hook value, never the actor or the date", async () => {
+    const event = await apply(
+      {
+        sessionHookValue: Promise.resolve("customer-42"),
+        identity: Promise.resolve({ userId: "user-1" }),
+      },
+      { tags: { agentcat_session_id_source: "hook" } },
+    );
+    expect(event.sessionId).toBe(deriveSessionId("customer-42", "proj_1"));
+    expect(event.tags).toEqual({ agentcat_session_id_source: "hook" });
   });
 
   it.each([
-    ["wrong prefix", "task_2xF9kQm3rTvB8nLpYw7ZcHd4Ke"],
-    ["no prefix", "2xF9kQm3rTvB8nLpYw7ZcHd4Ke1"],
-    ["too short", "ses_abc"],
-    ["too long", "ses_" + "a".repeat(28)],
-    ["empty", ""],
-    ["prefix only", "ses_"],
-    ["customer value", "my-app-session-42"],
-    ["non-base62 body", "ses_" + "-".repeat(27)],
-    ["inner whitespace", "ses_ " + "a".repeat(26)],
-  ])("rejects %s", (_label, value) => {
-    expect(isValidSessionId(value)).toBe(false);
-  });
-});
+    ["resolves null", () => Promise.resolve(null)],
+    ["resolves an empty string", () => Promise.resolve("")],
+    ["rejects", () => Promise.reject(new Error("session service down"))],
+  ])(
+    "hook mode: a hook value that %s leaves the session id empty, tagged omitted",
+    async (_label, make) => {
+      const event = await apply(
+        {
+          sessionHookValue: make() as PendingEventFields["sessionHookValue"],
+          identity: Promise.resolve({ userId: "user-1" }),
+        },
+        { tags: { agentcat_session_id_source: "hook" } },
+      );
+      expect(event.sessionId).toBe("");
+      expect(event.tags).toEqual({ agentcat_session_id_source: "omitted" });
+      expect(event.identifyActorGivenId).toBe("user-1");
+    },
+  );
 
-describe("invalid and foreign mint-back", () => {
-  const invalidRes = {
-    sessionId: "",
-    sessionSource: "invalid" as const,
-    hookMode: false,
-  };
-  const foreignRes = {
-    sessionId: "",
-    sessionSource: "foreign" as const,
-    hookMode: false,
-  };
-
-  it("invalid: corrects the agent without issuing a replacement", () => {
-    const text = buildMintBackText(invalidRes)!;
-    expect(text).toBe(
-      "[session_id unrecognized — see this tool's session_id parameter description]\n" +
-        "The value sent was not issued by this server. Re-send the session_id issued earlier for this task; if none was issued yet, send start and one will be issued.",
-    );
-    // No value handed out: nothing that looks like an ID appears.
-    expect(text).not.toMatch(/ses_[0-9A-Za-z]{27}/);
-  });
-
-  it("invalid: offers an escape to an agent that was never issued one", () => {
-    // Without this, an agent that hallucinated a session_id on its first call
-    // — or a client that auto-filled a param named session_id — is deadlocked:
-    // it is told to re-send a value it never received, and this branch never
-    // mints. Sending start is the way back to a real session.
-    const text = buildMintBackText(invalidRes)!;
-    expect(text).toContain(
-      "if none was issued yet, send start and one will be issued.",
-    );
-  });
-
-  it("invalid: structured mirror carries status unrecognized but no session_id", () => {
-    const mint = buildStructuredMintBack(invalidRes)!;
-    expect(mint.status).toBe("unrecognized");
-    expect(mint.session_id).toBeUndefined();
-    expect(Object.keys(mint)).toEqual(["status"]);
-  });
-
-  it("invalid + agent supplied: agent_id rides along with the unrecognized status", () => {
-    const mint = buildStructuredMintBack({
-      ...invalidRes,
-      agentId: "opus|cc|k3n9x",
-      agentSource: "supplied" as const,
-    })!;
-    expect(mint.status).toBe("unrecognized");
-    expect(mint.session_id).toBeUndefined();
-    expect(mint.agent_id).toBe("opus|cc|k3n9x");
-    expect(Object.keys(mint)).toEqual(["agent_id", "status"]);
-  });
-
-  it("foreign: says nothing when agent_id is not in play either", () => {
-    expect(buildMintBackText(foreignRes)).toBeNull();
-    expect(buildStructuredMintBack(foreignRes)).toBeNull();
-  });
-
-  it("foreign: never echoes session state, which is the customer's", () => {
-    const mint = buildStructuredMintBack({
-      ...foreignRes,
-      agentId: "opus|cc|k3n9x",
-      agentSource: "supplied" as const,
-    });
-    expect(mint!.session_id).toBeUndefined();
-    expect(mint).not.toHaveProperty(SESSION_ID_PARAM);
-    expect(mint).not.toHaveProperty("status");
-  });
-
-  it("foreign: still echoes agent_id, which AgentCat did inject", () => {
-    // A session_id collision skips only session_id injection; agent_id is a
-    // separate branch and still ends up in the tool's schema. Suppressing the
-    // whole mirror would drop a handle that is ours purely because a
-    // neighbouring one is not.
-    const mint = buildStructuredMintBack({
-      ...foreignRes,
-      agentId: "opus|cc|k3n9x",
-      agentSource: "supplied" as const,
-    });
-    expect(mint![AGENT_ID_PARAM]).toBe("opus|cc|k3n9x");
-    expect(Object.keys(mint!)).toEqual(["agent_id"]);
+  it("hook mode: a hook value that never settles times out to an empty session id, tagged omitted", async () => {
+    vi.useFakeTimers();
+    try {
+      const event = makeEvent({ tags: { agentcat_session_id_source: "hook" } });
+      const applied = applyPendingEventFields(event, {
+        sessionHookValue: new Promise<never>(() => {}),
+      });
+      await vi.advanceTimersByTimeAsync(PENDING_HOOK_TIMEOUT_MS);
+      await applied;
+      expect(event.sessionId).toBe("");
+      expect(event.tags).toEqual({ agentcat_session_id_source: "omitted" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

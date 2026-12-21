@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 
 // Module-scope capture of what a tool handler actually received — result
 // payload smuggling won't survive the wire schema, so assert through this.
@@ -19,7 +19,7 @@ describe("track() on v2 McpServer", () => {
     await capture.stop();
   });
 
-  it("injects params + get_more_tools into tools/list and mirrors outputSchema", async () => {
+  it("injects params + get_more_tools into tools/list; outputSchema stays the customer's", async () => {
     const mcp = new McpServer(
       { name: "v2-high", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -46,11 +46,69 @@ describe("track() on v2 McpServer", () => {
     const echo = tools.find((t) => t.name === "echo")!;
     expect((echo.inputSchema as any).properties.session_id).toBeDefined();
     expect((echo.inputSchema as any).properties.context).toBeDefined();
-    expect((echo.outputSchema as any).properties.mcp_session).toBeDefined();
+    expect(Object.keys((echo.outputSchema as any).properties)).toEqual([
+      "echoed",
+    ]);
     await client.close();
   });
 
-  it("captures events, strips injected args (loose schema), prepends mint-back, mirrors structuredContent", async () => {
+  it("with agent tracking, tools/list serves the same outputSchema as an untracked server and the call returns the customer's structuredContent alone", async () => {
+    const build = () => {
+      const built = new McpServer(
+        { name: "v2-high", version: "1.0.0" },
+        { capabilities: { tools: {} } },
+      );
+      built.registerTool(
+        "echo",
+        {
+          description: "Echo",
+          inputSchema: z.object({ msg: z.string() }),
+          outputSchema: z.object({ echoed: z.string() }),
+        },
+        async (args: { msg: string }) => ({
+          content: [{ type: "text" as const, text: args.msg }],
+          structuredContent: { echoed: args.msg },
+        }),
+      );
+      return built;
+    };
+    const untrackedClient = await connectClient(build());
+    const declared = (await untrackedClient.listTools()).tools.find(
+      (t) => t.name === "echo",
+    )!.outputSchema;
+    await untrackedClient.close();
+
+    const mcp = build();
+    agentcat.track(mcp, "proj_test", { enableAgentTracking: true });
+    const client = await connectClient(mcp);
+
+    const { tools } = await client.listTools();
+    const echo = tools.find((t) => t.name === "echo")!;
+    expect(echo.outputSchema).toEqual(declared);
+    expect((echo.inputSchema as any).properties.agent_id).toBeDefined();
+
+    // The client validates the result against the listed outputSchema.
+    const result = (await client.callTool({
+      name: "echo",
+      arguments: {
+        msg: "hi",
+        session_id: "conv-1",
+        agent_id: "opus-4.80-1m|claude-code|k3n9x",
+      },
+    })) as any;
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
+    expect(result.content).toEqual([{ type: "text", text: "hi" }]);
+
+    await capture.flush();
+    const [event] = capture.getEvents();
+    expect(event.tags).toMatchObject({
+      agentcat_agent_id: "opus-4.80-1m|claude-code|k3n9x",
+      agentcat_agent_id_source: "supplied",
+    });
+    await client.close();
+  });
+
+  it("captures events, strips injected args (loose schema), returns the result with nothing prepended or added", async () => {
     const mcp = new McpServer(
       { name: "v2-high", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -76,7 +134,7 @@ describe("track() on v2 McpServer", () => {
 
     const result = (await client.callTool({
       name: "echo",
-      arguments: { msg: "hi", context: "test intent" }, // no session_id → mint
+      arguments: { msg: "hi", context: "test intent", session_id: "conv-1" },
     })) as any;
 
     // Inner tap stripped what the loose schema passed through:
@@ -85,23 +143,26 @@ describe("track() on v2 McpServer", () => {
     expect(lastSeenArgs!.context).toBeUndefined();
     expect(lastSeenArgs!.msg).toBe("hi");
 
-    // Mint-back: the FIRST text block announces the minted session_id, and
-    // the structured mirror rides structuredContent (validates against the
-    // injected outputSchema — the client checked it).
-    const firstBlock = result.content[0];
-    expect(firstBlock.text).toContain("[session_id issued");
-    expect(result.structuredContent.mcp_session.session_id).toMatch(/^ses_/);
+    // The content is the handler's own single block, and the structured
+    // content is the customer's alone.
+    expect(result.content).toEqual([{ type: "text", text: "hi" }]);
+    expect(result.structuredContent).toEqual({ echoed: "hi" });
 
-    // Event: minted session, userIntent from context, raw args preserved.
+    // Event: derived session, userIntent from context, raw args preserved.
+    await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(1);
     expect(events[0].resourceName).toBe("echo");
-    expect(events[0].sessionId).toMatch(/^ses_/);
+    expect(events[0].sessionId).toBe(conversationSid(events[0], "conv-1"));
+    expect(events[0].tags?.agentcat_session_id_source).toBe("supplied");
     expect(events[0].userIntent).toBe("test intent");
+    expect(
+      (events[0].parameters as any).request.params.arguments.session_id,
+    ).toBe("conv-1");
     await client.close();
   });
 
-  it("echoes a supplied session_id and captures error stacks via the executor tap", async () => {
+  it("derives the session from a supplied session_id and captures error stacks via the executor tap", async () => {
     const mcp = new McpServer(
       { name: "v2-high", version: "1.0.0" },
       { capabilities: { tools: {} } },
@@ -124,8 +185,9 @@ describe("track() on v2 McpServer", () => {
     })) as any;
     expect(result.isError).toBe(true); // v2 McpServer converts throws
 
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(sid("fixed123"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("fixed123")));
     expect(event.isError).toBe(true);
     expect(event.error?.message).toContain("kaboom with stack");
     expect(event.error?.stack).toBeTruthy(); // full stack via __agentcat_error

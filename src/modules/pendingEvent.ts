@@ -1,5 +1,8 @@
 import { PendingEventFields, UnredactedEvent } from "../types.js";
-import { sessionFromHookValue } from "./handles.js";
+import {
+  deriveConversationSessionId,
+  sessionFromHookValue,
+} from "./handles.js";
 import { AGENTCAT_TAG_SESSION_SOURCE } from "./constants.js";
 import { writeToLog } from "./logging.js";
 
@@ -81,6 +84,17 @@ export async function applyPendingEventFields(
       ...(event.tags ?? {}),
       [AGENTCAT_TAG_SESSION_SOURCE]: sessionSource,
     };
+  }
+
+  if (pending.sessionKey !== undefined) {
+    // Prompted mode: the id is a hash of the agent's conversation value, the
+    // project, the actor (when identify resolved one) and the UTC date of the
+    // call. It runs here because identity settles only in this stage.
+    event.sessionId = deriveConversationSessionId(pending.sessionKey, {
+      projectId: event.projectId || undefined,
+      actorId: identity?.userId || undefined,
+      date: event.timestamp instanceof Date ? event.timestamp : new Date(),
+    });
   }
 
   if (identity) {

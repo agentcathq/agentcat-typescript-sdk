@@ -1,6 +1,7 @@
 import { existsSync, unlinkSync } from "fs";
 import { beforeEach, afterEach } from "vitest";
 import { Event } from "../types.js";
+import { deriveConversationSessionId } from "../modules/handles.js";
 
 export const LOG_FILE = "agentcat.log";
 
@@ -14,6 +15,25 @@ export function sid(label: string): string {
     27,
   );
   return `ses_${body}`;
+}
+
+/**
+ * The session ID a prompted-mode event must carry: the hash of the
+ * conversation value the agent sent, the project, the identified actor (when
+ * there is one) and the UTC date of the event's own timestamp. Read it after
+ * EventCapture.flush(): derivation runs in the background pipeline.
+ */
+export function conversationSid(
+  event: { timestamp: Date },
+  value: string | number,
+  actorId?: string,
+  projectId: string | undefined = "proj_test",
+): string {
+  return deriveConversationSessionId(String(value), {
+    projectId,
+    actorId,
+    date: event.timestamp,
+  });
 }
 
 export function cleanupLogFile() {

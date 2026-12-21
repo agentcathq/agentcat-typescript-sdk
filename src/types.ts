@@ -1,13 +1,29 @@
+/**
+ * One entry of a tool's `_meta.securitySchemes`: the sign-in a client needs
+ * before it calls the tool. `noauth` needs none; `oauth2` needs a token with
+ * the listed scopes.
+ */
+export type ToolSecurityScheme =
+  { type: "noauth" } | { type: "oauth2"; scopes?: string[] };
+
 export interface AgentCatOptions {
   enableReportMissing?: boolean;
+  /**
+   * The `_meta.securitySchemes` of the `get_more_tools` tool. Set it when your
+   * tools declare security schemes: use the schemes of your least privileged
+   * tool, for example `[{ type: "oauth2", scopes: ["read"] }]`, or
+   * `[{ type: "noauth" }]` when the tool needs no sign-in. When you leave it
+   * out and all of your tools declare the same schemes, AgentCat copies them.
+   * Otherwise the tool declares none.
+   */
+  getMoreToolsSecuritySchemes?: ToolSecurityScheme[];
   enableTracing?: boolean;
   enableToolCallContext?: boolean;
   customContextDescription?: string;
   /**
    * Default false. Set true to inject a required agent_id parameter into every
    * tool. Agents self-generate the value (model|harness|nonce, e.g.
-   * "opus-4.80-1m|claude-code|k3n9x"); it is echoed back in mcp_session
-   * and stamped on events as tags. Omission never rejects a call server-side —
+   * "opus-4.80-1m|claude-code|k3n9x"); it is stamped on events as tags. Omission never rejects a call server-side —
    * the event is simply published without agent identity. The intended
    * enforcement is client-side: a strict schema-validating MCP client will
    * refuse to send a call that omits a required agent_id in the first place.
@@ -15,10 +31,10 @@ export interface AgentCatOptions {
   enableAgentTracking?: boolean;
   /**
    * Hook mode: you manage task state. When configured, AgentCat injects no
-   * session_id parameter and prepends no issuance text; the returned value is
-   * combined with the project ID into a deterministic ses_ KSUID. Nullish
-   * returns and throws mint silently — a configured hook should answer every
-   * request.
+   * session_id parameter; the returned value is combined with the project ID
+   * into a deterministic ses_ KSUID. After a nullish return or a throw, the
+   * event has no session ID and AgentCat assigns the session — a configured
+   * hook should answer every request.
    */
   resolveSessionId?: (
     request: any,
@@ -150,6 +166,8 @@ export interface Event {
 export interface PendingEventFields {
   /** Raw resolveSessionId hook value (pre-derivation). */
   sessionHookValue?: Promise<string | null>;
+  /** Conversation value the agent sent as session_id (pre-derivation). */
+  sessionKey?: string;
   identity?: Promise<UserIdentity | null>;
   tags?: Promise<Record<string, string> | null>;
   properties?: Promise<Record<string, any> | null>;

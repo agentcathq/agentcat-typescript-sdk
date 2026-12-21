@@ -15,19 +15,11 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import * as agentcat from "../../index.js";
-import { EventCapture } from "../test-utils.js";
-import {
-  waitForEvents,
-  mintBackOf,
-  handleFrom,
-  E2E_PROJECT_ID,
-} from "./lanes.js";
+import { EventCapture, conversationSid } from "../test-utils.js";
+import { waitForEvents, mintBackOf, E2E_PROJECT_ID } from "./lanes.js";
 import { scenarioConfig } from "./scenario-types.js";
 import { buildV1Toolkit, type ToolSink } from "./toolkit.js";
-import {
-  AGENTCAT_TAG_SESSION_SOURCE,
-  MINT_BACK_HEADER_ISSUED,
-} from "../../modules/constants.js";
+import { AGENTCAT_TAG_SESSION_SOURCE } from "../../modules/constants.js";
 
 interface SseInstance {
   client: Client;
@@ -127,32 +119,48 @@ describe("e2e-http v1 SSE smoke (stateful, enableJsonResponse: false)", () => {
       expect(echo.inputSchema.properties.context).toBeDefined();
       expect(echo.inputSchema.properties.session_id).toBeDefined();
 
-      // Call with context but no session_id → mint-back rides the SSE stream.
+      // Call with context but no session_id → the handler's result rides the
+      // SSE stream untouched: nothing is prepended.
       const result: any = await client.callTool({
         name: "echo",
         arguments: { msg: "hi", context: "sse smoke intent" },
       });
-      const mintBack = mintBackOf(result);
-      expect(mintBack).toBeDefined();
-      expect(mintBack).toContain(MINT_BACK_HEADER_ISSUED);
-      const sessionId = handleFrom(mintBack!, "session_id");
-      expect(sessionId).toMatch(/^ses_/);
+      expect(mintBackOf(result)).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0].text).toBe("hi");
 
-      const events = await waitForEvents(capture, 1);
-      expect(events).toHaveLength(1);
-      const [event] = capture.findEventsByResourceName("echo");
-      expect(event.sessionId).toBe(sessionId);
+      // A conversation value sent over the stream derives the session.
+      await client.callTool({
+        name: "echo",
+        arguments: {
+          msg: "again",
+          context: "sse smoke intent 2",
+          session_id: "conv-sse",
+        },
+      });
+
+      const events = await waitForEvents(capture, 2);
+      expect(events).toHaveLength(2);
+      const [event, withValue] = capture.findEventsByResourceName("echo");
+      expect(event.sessionId).toBeFalsy();
       expect(event.userIntent).toBe("sse smoke intent");
       expect(event.tags).toMatchObject({
-        [AGENTCAT_TAG_SESSION_SOURCE]: "minted",
+        [AGENTCAT_TAG_SESSION_SOURCE]: "omitted",
+      });
+      expect(withValue.sessionId).toBe(
+        conversationSid(withValue, "conv-sse", undefined, E2E_PROJECT_ID),
+      );
+      expect(withValue.tags).toMatchObject({
+        [AGENTCAT_TAG_SESSION_SOURCE]: "supplied",
       });
 
       // Strip-proof unchanged in SSE mode.
       const seen = sink.filter((entry) => entry.tool === "echo");
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(2);
       expect(seen[0].args.msg).toBe("hi");
       expect(seen[0].args.session_id).toBeUndefined();
       expect(seen[0].args.context).toBeUndefined();
+      expect(seen[1].args).toEqual({ msg: "again" });
     } finally {
       await instance.close();
     }

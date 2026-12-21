@@ -13,15 +13,19 @@ import {
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
+  AGENTCAT_TAG_SESSION_VERSION,
 } from "../../modules/constants.js";
 
 // Same split as the v1 twin (event-tags-properties.test.ts): keep customer-tag
 // assertions exact by separating the SDK-owned handle tags.
 const SDK_TAG_KEYS = [
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
+  AGENTCAT_TAG_SESSION_VERSION,
 ];
 
 function customerTags(
@@ -102,7 +106,7 @@ describe("v2 hooks: identify", () => {
       name: "add_note",
       arguments: { text: "hello", context: "identification test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
     expect(identifyCalled).toBe(true);
 
     // No separate identify event exists — the resolved identity is stamped
@@ -192,7 +196,7 @@ describe("v2 hooks: identify", () => {
       name: "add_note",
       arguments: { text: "anon", context: "null identity test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
 
     const [toolCallEvent] = toolCallEventsOf(capture);
     expect(toolCallEvent).toBeDefined();
@@ -213,7 +217,7 @@ describe("v2 hooks: identify", () => {
       name: "add_note",
       arguments: { text: "err", context: "identify error test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
 
     const [toolCallEvent] = toolCallEventsOf(capture);
     expect(toolCallEvent).toBeDefined();
@@ -233,7 +237,7 @@ describe("v2 hooks: identify", () => {
       name: "add_note",
       arguments: { text: "invalid", context: "invalid identity test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
 
     const [toolCallEvent] = toolCallEventsOf(capture);
     expect(toolCallEvent.identifyActorGivenId).toBeUndefined();
@@ -256,7 +260,7 @@ describe("v2 hooks: identify", () => {
       name: "add_note",
       arguments: { text: "async", context: "async identify test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
     // Deferred hooks: the 100ms lookup never held the call open.
     expect(asyncOperationCompleted).toBe(false);
 
@@ -320,7 +324,7 @@ describe("v2 hooks: eventTags", () => {
       env: "test",
       trace_id: "abc-123",
     });
-    expect(toolCallEvent.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("minted");
+    expect(toolCallEvent.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("omitted");
     expect(toolCallEvent.tags![AGENTCAT_TAG_AGENT_SOURCE]).toBe("supplied");
     expect(toolCallEvent.tags![AGENTCAT_TAG_AGENT_ID]).toBe(
       "opus-4.80-1m|claude-code|k3n9x",
@@ -364,7 +368,7 @@ describe("v2 hooks: eventTags", () => {
       name: "add_note",
       arguments: { text: "throw", context: "tag test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
 
     const [toolCallEvent] = toolCallEventsOf(capture);
     expect(customerTags(toolCallEvent.tags)).toEqual({});
@@ -452,7 +456,7 @@ describe("v2 hooks: eventProperties", () => {
       name: "add_note",
       arguments: { text: "throw", context: "props test" },
     });
-    expect(result.content[1].text).toContain("Added note");
+    expect(result.content[0].text).toContain("Added note");
     await client.close();
   });
 

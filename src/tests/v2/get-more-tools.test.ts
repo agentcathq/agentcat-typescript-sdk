@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
-import { connectClient, mintBackOf, handleFrom } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { connectClient, mintBackOf } from "./harness.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { AgentCatOptions } from "../../types.js";
 import { PublishEventRequestEventTypeEnum } from "agentcat-api";
 import {
@@ -44,7 +44,9 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
     const { tools } = await client.listTools();
     const gmt = tools.find((t) => t.name === "get_more_tools")!;
     expect(gmt).toBeDefined();
-    expect(gmt.description).toContain("Check for additional tools");
+    expect(gmt.description).toContain(
+      "you may check to see if more tools are available",
+    );
     expect((gmt.inputSchema as any).required).toContain("context");
     expect((gmt.inputSchema as any).properties).toHaveProperty("session_id");
     expect((gmt.inputSchema as any).properties).toHaveProperty("agent_id");
@@ -67,9 +69,9 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
       name: "get_more_tools",
       arguments: { context: missingDescription },
     });
-    expect(result.content[1].text).toContain("Unfortunately");
-    expect(result.content[1].text).toContain(
-      "we have shown you the full tool list",
+    expect(result.content[0].text).toContain("full tool list");
+    expect(result.content[0].text).toContain(
+      "You have been shown the full tool list",
     );
 
     const [event] = capture.getEvents();
@@ -80,34 +82,39 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
     expect((event.parameters as any).request.params.arguments.context).toBe(
       missingDescription,
     );
-    expect(event.sessionId).toMatch(/^ses_/);
+    // No session_id value was sent: sessionless, tagged omitted.
+    expect(event.sessionId).toBeFalsy();
+    expect(event.tags).toMatchObject({ agentcat_session_id_source: "omitted" });
     await client.close();
   });
 
-  it("applies the mint-back to its result; the published event keeps only the answer", async () => {
+  it("returns its answer with nothing prepended; the event carries the derived session", async () => {
     const { client } = await setupHighLevel({ enableAgentTracking: true });
     const result: any = await client.callTool({
       name: "get_more_tools",
       arguments: {
         context: "need a search tool",
+        session_id: "conv-gmt",
         agent_id: "opus-4.80-1m|claude-code|k3n9x",
       },
     });
-    const block = mintBackOf(result)!;
-    expect(block).toContain("[session_id issued");
-    expect(block).not.toContain("agent_id");
-    expect(handleFrom(block, "session_id")).toMatch(/^ses_/);
+    expect(mintBackOf(result)).toBeUndefined();
+    expect(result.content).toHaveLength(1);
+    expect(result.content[0].text).toContain(
+      "You have been shown the full tool list",
+    );
 
+    await capture.flush();
     const [event] = capture.getEvents();
-    expect(event.sessionId).toBe(handleFrom(block, "session_id"));
+    expect(event.sessionId).toBe(conversationSid(event, "conv-gmt"));
     expect(event.tags).toMatchObject({
       [AGENTCAT_TAG_AGENT_ID]: "opus-4.80-1m|claude-code|k3n9x",
       [AGENTCAT_TAG_AGENT_SOURCE]: "supplied",
     });
-    // Mint-back is wire-only — never recorded on the event.
+    // No SDK-authored session text anywhere on the event.
     expect(JSON.stringify(event.response)).not.toContain("[session_id");
     expect(JSON.stringify(event.response)).toContain(
-      "we have shown you the full tool list",
+      "You have been shown the full tool list",
     );
     await client.close();
   });
@@ -130,7 +137,7 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
         session_id: sessionId,
       },
     });
-    expect(mintBackOf(gmtResult)).toBeUndefined(); // nothing minted
+    expect(mintBackOf(gmtResult)).toBeUndefined(); // nothing prepended
     await client.callTool({
       name: "echo",
       arguments: {
@@ -140,11 +147,13 @@ describe("v2 get_more_tools on a tracked high-level server", () => {
       },
     });
 
+    await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(3);
-    expect(new Set(events.map((e) => e.sessionId))).toEqual(
-      new Set([sessionId]),
-    );
+    for (const event of events) {
+      expect(event.sessionId).toBe(conversationSid(event, sessionId));
+    }
+    expect(new Set(events.map((e) => e.sessionId)).size).toBe(1);
     expect(events.map((e) => e.resourceName)).toEqual([
       "echo",
       "get_more_tools",

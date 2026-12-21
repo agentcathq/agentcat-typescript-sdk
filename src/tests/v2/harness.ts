@@ -20,9 +20,9 @@ export async function connectClient(server: {
 }
 
 /**
- * Extracts the SDK-authored [session_id …] text block from a result. The
- * block is prepended as the FIRST content element; reading only content[0]
- * makes every consumer of this helper assert the placement too.
+ * Finds an SDK-authored [session_id …] text block at the head of a result.
+ * The earlier two-step handshake prepended one as the FIRST content element;
+ * nothing is prepended any more, so tests use this only to assert absence.
  */
 export const mintBackOf = (result: any): string | undefined => {
   const first = (result.content as any[])[0];
@@ -30,7 +30,3 @@ export const mintBackOf = (result: any): string | undefined => {
     ? first.text
     : undefined;
 };
-
-/** Reads `name: <value>` out of a mint-back block. */
-export const handleFrom = (text: string, name: string): string =>
-  new RegExp(`${name}: (\\S+)`).exec(text)![1];

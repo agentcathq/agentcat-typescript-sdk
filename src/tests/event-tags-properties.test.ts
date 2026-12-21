@@ -13,6 +13,8 @@ import {
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
+  AGENTCAT_TAG_SESSION_VERSION,
 } from "../modules/constants.js";
 
 // Tool-call events now always carry SDK-owned handle tags, merged AFTER the
@@ -20,9 +22,11 @@ import {
 // assertions stay exact rather than being loosened to toMatchObject.
 const SDK_TAG_KEYS = [
   AGENTCAT_TAG_SESSION_SOURCE,
+  AGENTCAT_TAG_SESSION_KEY,
   AGENTCAT_TAG_AGENT_ID,
   AGENTCAT_TAG_AGENT_SOURCE,
   AGENTCAT_TAG_PROTOCOL_VERSION,
+  AGENTCAT_TAG_SESSION_VERSION,
 ];
 
 function customerTags(
@@ -99,7 +103,7 @@ describe("Event Tags & Properties", () => {
         trace_id: "abc-123",
       });
       // SDK handle tags ride alongside the customer's, never replacing them.
-      expect(toolCallEvent!.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("minted");
+      expect(toolCallEvent!.tags![AGENTCAT_TAG_SESSION_SOURCE]).toBe("omitted");
       expect(toolCallEvent!.tags![AGENTCAT_TAG_AGENT_SOURCE]).toBe("supplied");
       expect(toolCallEvent!.tags![AGENTCAT_TAG_AGENT_ID]).toBe(
         "opus-4.80-1m|claude-code|k3n9x",
@@ -157,7 +161,7 @@ describe("Event Tags & Properties", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
 
       await new Promise((resolve) => setTimeout(resolve, 50));
       const events = eventCapture.getEvents();
@@ -281,7 +285,7 @@ describe("Event Tags & Properties", () => {
         CallToolResultSchema,
       );
 
-      expect(result.content[1].text).toContain("Added todo");
+      expect(result.content[0].text).toContain("Added todo");
     });
 
     it("should handle null return from callback", async () => {

@@ -17,13 +17,8 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import * as agentcat from "../../index.js";
-import { EventCapture } from "../test-utils.js";
-import {
-  waitForEvents,
-  mintBackOf,
-  handleFrom,
-  E2E_PROJECT_ID,
-} from "./lanes.js";
+import { EventCapture, conversationSid } from "../test-utils.js";
+import { waitForEvents, mintBackOf, E2E_PROJECT_ID } from "./lanes.js";
 import { buildV2Toolkit, type ToolSink } from "./toolkit.js";
 
 describe("e2e-http v2 SSE smoke: long-lived lane, streaming POST responses", () => {
@@ -98,29 +93,45 @@ describe("e2e-http v2 SSE smoke: long-lived lane, streaming POST responses", () 
       expect((echo.inputSchema as any).properties.context).toBeDefined();
       expect((echo.inputSchema as any).properties.session_id).toBeDefined();
 
-      // Call with context but no session_id → SDK mints and announces the handle
-      // inside the SSE-framed result.
+      // Call with context but no session_id → the handler's result rides the
+      // SSE-framed response untouched: nothing is prepended.
       const result: any = await client.callTool({
         name: "echo",
         arguments: { msg: "hi", context: "sse smoke intent" },
       });
-      const mintBack = mintBackOf(result);
-      expect(mintBack).toBeDefined();
-      expect(handleFrom(mintBack!, "session_id")).toMatch(/^ses_/);
+      expect(mintBackOf(result)).toBeUndefined();
+      expect(result.content).toHaveLength(1);
+      expect(result.content[0].text).toBe("hi");
 
-      // Event: minted ses_ session + captured intent.
-      await waitForEvents(capture, 1);
+      // A conversation value sent over the stream derives the session.
+      await client.callTool({
+        name: "echo",
+        arguments: {
+          msg: "again",
+          context: "sse smoke intent 2",
+          session_id: "conv-sse",
+        },
+      });
+
+      // Events: no session ID without a value, a derived one with it.
+      await waitForEvents(capture, 2);
       const echoEvents = capture.findEventsByResourceName("echo");
-      expect(echoEvents).toHaveLength(1);
-      expect(echoEvents[0].sessionId).toMatch(/^ses_/);
+      expect(echoEvents).toHaveLength(2);
+      expect(echoEvents[0].sessionId).toBeFalsy();
+      expect(echoEvents[0].tags?.agentcat_session_id_source).toBe("omitted");
       expect(echoEvents[0].userIntent).toBe("sse smoke intent");
+      expect(echoEvents[1].sessionId).toBe(
+        conversationSid(echoEvents[1], "conv-sse", undefined, E2E_PROJECT_ID),
+      );
+      expect(echoEvents[1].tags?.agentcat_session_id_source).toBe("supplied");
 
       // Strip-proof: the customer handler saw msg but no injected params.
       const seen = sink.filter((entry) => entry.tool === "echo");
-      expect(seen).toHaveLength(1);
+      expect(seen).toHaveLength(2);
       expect(seen[0].args.msg).toBe("hi");
       expect(seen[0].args.session_id).toBeUndefined();
       expect(seen[0].args.context).toBeUndefined();
+      expect(seen[1].args).toEqual({ msg: "again" });
 
       // Streaming proof: the POST round-trips above (initialize, tools/list,
       // tools/call) came back as SSE bodies, not single JSON documents.

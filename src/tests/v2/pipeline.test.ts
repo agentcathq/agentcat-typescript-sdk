@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod4";
 import * as agentcat from "../../index.js";
 import { connectClient } from "./harness.js";
-import { EventCapture, sid } from "../test-utils.js";
+import { EventCapture, sid, conversationSid } from "../test-utils.js";
 import { AgentCatOptions } from "../../types.js";
 import { AGENTCAT_CUSTOM_EVENT_TYPE } from "../../modules/constants.js";
 
@@ -55,6 +55,7 @@ describe("v2 pipeline: redactSensitiveInformation on captured events", () => {
     });
     await settle();
 
+    await capture.flush();
     const [event] = capture.getEvents();
     const responseText = (event.response as any).content[0].text;
     expect(responseText).toContain("[REDACTED]");
@@ -63,7 +64,7 @@ describe("v2 pipeline: redactSensitiveInformation on captured events", () => {
     const argsOnEvent = (event.parameters as any).request.params.arguments;
     expect(argsOnEvent.query).toBe("find the [REDACTED]");
     // Protected fields survive redaction untouched.
-    expect(event.sessionId).toBe(sid("redact"));
+    expect(event.sessionId).toBe(conversationSid(event, sid("redact")));
     expect(event.resourceName).toBe("leaky");
     await client.close();
   });

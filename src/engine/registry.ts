@@ -19,24 +19,6 @@ export function getInjectedParamsRegistry(
   return registries.get(server);
 }
 
-/** toolName set: tools whose declared outputSchema received mcp_session. */
-export type OutputInjectionRegistry = Set<string>;
-
-const outputRegistries = new WeakMap<object, OutputInjectionRegistry>();
-
-export function setOutputInjectionRegistry(
-  server: object,
-  registry: OutputInjectionRegistry,
-): void {
-  outputRegistries.set(server, registry);
-}
-
-export function getOutputInjectionRegistry(
-  server: object,
-): OutputInjectionRegistry | undefined {
-  return outputRegistries.get(server);
-}
-
 /** Tool names whose session_id collision has already been reported. */
 const reportedConflicts = new WeakMap<object, Set<string>>();
 

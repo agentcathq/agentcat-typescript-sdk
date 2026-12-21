@@ -15,11 +15,10 @@ import {
   initEngineState,
   getEngineState,
   setInjectedParamsRegistry,
-  setOutputInjectionRegistry,
 } from "../engine/registry.js";
 import { v2Adapter } from "../adapters/v2.js";
 import { setServerTrackingData } from "../modules/internal.js";
-import { EventCapture, sid } from "./test-utils.js";
+import { EventCapture, sid, conversationSid } from "./test-utils.js";
 
 describe("MRTR helpers", () => {
   it("isInputRequiredShape matches only resultType === 'input_required'", () => {
@@ -70,7 +69,6 @@ function trackFake(server: any, overrides: Record<string, any> = {}) {
     server,
     new Map([["echo", new Set(["session_id", "context"])]]),
   );
-  setOutputInjectionRegistry(server, new Set());
   installCallWrap(server);
   return server._requestHandlers.get("tools/call");
 }
@@ -108,17 +106,22 @@ describe("installCallWrap (synthetic seam)", () => {
       {},
     );
     expect(seenArgs).toEqual({ msg: "hi" });
-    // supplied task honored + mint-back only mints agent/nothing new
+    // The supplied value is hashed in the background pipeline, never adopted.
+    await capture.flush();
     const events = capture.getEvents();
     expect(events).toHaveLength(1);
-    expect(events[0].sessionId).toBe(sid("supplied"));
+    expect(events[0].sessionId).toBe(
+      conversationSid(events[0], sid("supplied")),
+    );
+    expect(events[0].tags?.agentcat_session_id_source).toBe("supplied");
     expect(
       (events[0].parameters as any).request.params.arguments.session_id,
     ).toBe(sid("supplied"));
-    expect(result.content.length).toBeGreaterThanOrEqual(1);
+    // Nothing is prepended: the result is the handler's own.
+    expect(result.content).toEqual([{ type: "text", text: "ok" }]);
   });
 
-  it("tags intermediate input_required rounds and skips mint-back on them", async () => {
+  it("tags intermediate input_required rounds and returns them untouched", async () => {
     const server = fakeServer(async () => ({
       resultType: "input_required",
       inputRequests: [{ id: "q1" }],
@@ -132,9 +135,48 @@ describe("installCallWrap (synthetic seam)", () => {
       { mcpReq: { inputResponses: undefined } },
     );
     expect(result.resultType).toBe("input_required");
-    expect(result.content).toBeUndefined(); // untouched — no mint-back append
+    expect(result.content).toBeUndefined(); // untouched
     const [event] = capture.getEvents();
     expect(event.tags?.agentcat_mrtr).toBe("input_required");
+  });
+
+  it("returns the handler's result object itself when agent tracking is on and agent_id is supplied", async () => {
+    const customerResult = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { count: 1 },
+    };
+    let seenArgs: any;
+    const server = fakeServer(async (req) => {
+      seenArgs = req.params.arguments;
+      return customerResult;
+    });
+    const wrapped = trackFake(server, { enableAgentTracking: true });
+    setInjectedParamsRegistry(
+      server,
+      new Map([["echo", new Set(["session_id", "agent_id", "context"])]]),
+    );
+    const result = await wrapped(
+      {
+        method: "tools/call",
+        params: {
+          name: "echo",
+          arguments: { msg: "hi", agent_id: "opus|cc|k3n9x" },
+        },
+      },
+      {},
+    );
+    expect(result).toBe(customerResult);
+    expect(result).toEqual({
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { count: 1 },
+    });
+    expect(result.structuredContent).not.toHaveProperty("mcp_session");
+    expect(seenArgs).toEqual({ msg: "hi" });
+    await capture.flush();
+    const [event] = capture.getEvents();
+    expect(event.tags?.agentcat_agent_id).toBe("opus|cc|k3n9x");
+    expect(event.tags?.agentcat_agent_id_source).toBe("supplied");
+    expect((event.response as any).structuredContent).toEqual({ count: 1 });
   });
 
   it("tags continuation rounds from mcpReq.inputResponses", async () => {
@@ -166,7 +208,7 @@ describe("installCallWrap (synthetic seam)", () => {
       },
       {},
     );
-    expect(result.content[1].text).toContain("full tool list");
+    expect(result.content[0].text).toContain("full tool list");
     const [event] = capture.getEvents();
     expect(event.resourceName).toBe("get_more_tools");
     expect(event.userIntent).toBe("need csv export");
@@ -207,7 +249,7 @@ describe("installCallWrap (synthetic seam)", () => {
       },
       {},
     );
-    // Degraded: no stripping, no mint-back, no event — just the tool.
+    // Degraded: no stripping, no event — just the tool.
     expect(seenArgs).toEqual({
       msg: "hi",
       session_id: "ses_x",
@@ -500,22 +542,32 @@ describe("deferred customer hooks", () => {
     expect(event.identifyActorGivenId).toBe("u1");
   });
 
-  it("a synchronously-throwing hook is contained and the event still publishes", async () => {
-    const wrapped = trackFake(fakeServer(okHandler), {
-      resolveSessionId: () => {
+  it.each([
+    [
+      "throws synchronously",
+      () => {
         throw new Error("sync hook boom");
       },
-    });
+    ],
+    ["rejects", async () => Promise.reject(new Error("async hook boom"))],
+    ["returns null", () => null],
+    ["returns undefined", () => undefined],
+    ["returns an empty string", () => ""],
+  ])(
+    "a resolveSessionId hook that %s is contained: the event publishes sessionless, tagged omitted",
+    async (_label, resolveSessionId) => {
+      const wrapped = trackFake(fakeServer(okHandler), { resolveSessionId });
 
-    const result = await wrapped(callEcho, {});
-    await capture.flush();
+      const result = await wrapped(callEcho, {});
+      await capture.flush();
 
-    expect(result.content.some((c: any) => c?.text === "ok")).toBe(true);
-    const [event] = capture.getEvents();
-    // Hook failure degrades to a silent mint, same as a thrown async hook.
-    expect(event.sessionId).toMatch(/^ses_/);
-    expect(event.tags?.agentcat_session_id_source).toBe("minted");
-  });
+      expect(result.content.some((c: any) => c?.text === "ok")).toBe(true);
+      const [event] = capture.getEvents();
+      expect(event.sessionId).toBeFalsy();
+      expect(event.tags?.agentcat_session_id_source).toBe("omitted");
+      expect(event.tags).not.toHaveProperty("agentcat_session_version");
+    },
+  );
 
   it("redactEvent sees resolved hook state, and pending never reaches it or the processed event", async () => {
     let hookInput: any;
@@ -673,17 +725,29 @@ describe("finish() fault containment", () => {
     );
   });
 
-  it("returns the raw customer result when post-handler decoration throws", async () => {
-    // Array.isArray passes but spreading throws — trips appendMintBack
-    // inside finish() after the handler has already succeeded.
-    const evil: any = [{ type: "text", text: "ok" }];
-    evil[Symbol.iterator] = () => {
-      throw new Error("decoration boom");
+  it("returns the raw customer result when post-handler processing throws", async () => {
+    // A result whose isError accessor throws trips event processing inside
+    // finish() after the handler has already succeeded.
+    const customerResult = {
+      content: [{ type: "text", text: "ok" }],
+      structuredContent: { count: 1 },
+      get isError(): boolean {
+        throw new Error("accessor boom");
+      },
     };
-    const customerResult = { content: evil };
-    const wrapped = trackFake(fakeServer(async () => customerResult));
+    const server = fakeServer(async () => customerResult);
+    const wrapped = trackFake(server, { enableAgentTracking: true });
 
-    const result = await wrapped(callEcho, {});
+    const result = await wrapped(
+      {
+        method: "tools/call",
+        params: {
+          name: "echo",
+          arguments: { msg: "hi", agent_id: "opus|cc|k3n9x" },
+        },
+      },
+      {},
+    );
 
     expect(result).toBe(customerResult);
     expect(writeToLog).toHaveBeenCalledWith(
